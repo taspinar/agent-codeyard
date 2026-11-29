@@ -325,4 +325,21 @@ expect_warning "whether this repository is the template cannot be told, so ./scr
 [[ "$(fixture_state)" == "$fixture_before" ]] || fail "doctor.sh changed the repository"
 printf 'repository: https://github.com/owner/template\n' >"$fixture/.agents/template.conf"
 
+# The project's Agent Codeyard version, as sync-template.sh records it in
+# .agents/template.conf, in one line (Issue 549).
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a project without a recorded version was reported as a failure"; }
+grep -Eqx 'VERSION +Agent Codeyard: no version recorded in .agents/template.conf' "$tmp/out.log" ||
+  fail "a missing version was not shown: $(cat "$tmp/out.log")"
+printf 'repository: https://github.com/owner/template\ncommit: 0123456789abcdef0123456789abcdef01234567\n' >"$fixture/.agents/template.conf"
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a project with only a commit was reported as a failure"; }
+grep -Eqx 'VERSION +Agent Codeyard: no version recorded, template commit 0123456; the next ./scripts/sync-template.sh records it' "$tmp/out.log" ||
+  fail "a commit without a version was not shown: $(cat "$tmp/out.log")"
+printf 'repository: https://github.com/owner/template\ncommit: 0123456789abcdef0123456789abcdef01234567\nversion: v0.2.0+3\n' >"$fixture/.agents/template.conf"
+fixture_before="$(fixture_state)"
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a project with a version was reported as a failure"; }
+[[ "$(grep -c '^VERSION' "$tmp/out.log")" -eq 1 ]] && grep -Eqx 'VERSION +Agent Codeyard v0.2.0\+3 \(template commit 0123456\)' "$tmp/out.log" ||
+  fail "the template version of the project was not shown in one line: $(cat "$tmp/out.log")"
+[[ "$(fixture_state)" == "$fixture_before" ]] || fail "doctor.sh changed the repository"
+printf 'repository: https://github.com/owner/template\n' >"$fixture/.agents/template.conf"
+
 echo "doctor tests passed"

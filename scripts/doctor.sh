@@ -79,6 +79,26 @@ echo "== Agentic template doctor =="
 # workflow self-tests are a warning: verify.sh needs them only when a
 # self-test is going to run, and then ends with status 78 without them.
 ok "Bash ${BASH_VERSION%%(*} is 4 or newer"
+
+# The Agent Codeyard version of the project, as ./scripts/sync-template.sh
+# recorded it in .agents/template.conf (Issue 549), read with builtins only.
+template_commit=""
+template_version=""
+if [[ -f "$root/.agents/template.conf" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      commit:*) [[ -n "$template_commit" ]] || { template_commit="${line#commit:}"; template_commit="${template_commit//[[:space:]]/}"; } ;;
+      version:*) [[ -n "$template_version" ]] || { template_version="${line#version:}"; template_version="${template_version//[[:space:]]/}"; } ;;
+    esac
+  done <"$root/.agents/template.conf" || true
+fi
+if [[ -n "$template_version" ]]; then
+  echo "VERSION  Agent Codeyard $template_version${template_commit:+ (template commit ${template_commit:0:7})}"
+elif [[ -n "$template_commit" ]]; then
+  echo "VERSION  Agent Codeyard: no version recorded, template commit ${template_commit:0:7}; the next ./scripts/sync-template.sh records it"
+else
+  echo "VERSION  Agent Codeyard: no version recorded in .agents/template.conf"
+fi
 if [[ -f "$root/scripts/verify-workflow.conf" ]]; then
   toolchain_missing="$(environment_toolchain_missing)"
   if [[ -z "$toolchain_missing" ]]; then

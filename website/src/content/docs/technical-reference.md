@@ -145,7 +145,8 @@ An analysis changes nothing in your repository. Each proposal says where it belo
 | [`scripts/analyze-runs.sh`](https://github.com/taspinar/agent-codeyard/blob/main/scripts/analyze-runs.sh) | Analyses several feature runs with a read-only agent and proposes improvements, each with its place; changes nothing |
 | [`scripts/assess-repository.sh`](https://github.com/taspinar/agent-codeyard/blob/main/scripts/assess-repository.sh) | Reads an existing repository, runs none of its code, and has the read-only `assessor` write a report and a proposal for the adoption to `.agents/assessments/`; run from a clone of the template. <a href="#adopting">Adopting</a> |
 | [`scripts/adopt-repository.sh`](https://github.com/taspinar/agent-codeyard/blob/main/scripts/adopt-repository.sh) | Applies the proposal of an assessment to the existing repository as one commit on its own branch; only adds, never overwrites a file, and leaves the project's CI alone. <a href="#adopting">Adopting</a> |
-| [`scripts/sync-template.sh`](https://github.com/taspinar/agent-codeyard/blob/main/scripts/sync-template.sh) | Takes over the template's changes since the version the project has; never commits. <a href="#updating">Updating</a> |
+| [`scripts/sync-template.sh`](https://github.com/taspinar/agent-codeyard/blob/main/scripts/sync-template.sh) | Takes over the template's changes since the version the project has, by default up to the latest release (`--to v<x.y.z>` or `--to main` for another), and records `version:` in `.agents/template.conf`; never commits. <a href="#updating">Updating</a> |
+| [`scripts/release.sh`](https://github.com/taspinar/agent-codeyard/blob/main/scripts/release.sh) | The template's own, not handed to projects: tags the current `main` as `v<version>` and creates its GitHub Release, after checking that `main` is clean and up to date, its CI passed, and the version is higher than the last. <a href="#updating/releases">Releases</a> |
 
 <a id="libraries"></a>
 

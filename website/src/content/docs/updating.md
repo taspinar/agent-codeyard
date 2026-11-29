@@ -12,13 +12,13 @@ This page is for a project that was created from Agent Codeyard with `gh repo cr
 
 A repository created from the template does not receive later improvements of the workflow. Bringing them over is five steps, from your repository, with no uncommitted changes:
 
-1. **Sync.** Run the script. On `main` it first creates a branch; on another branch it works there, so start from `main` to keep the update apart from other work.
+1. **Sync.** Run the script. It takes the latest release of Agent Codeyard. On `main` it first creates a branch; on another branch it works there, so start from `main` to keep the update apart from other work.
 
    ```
    ./scripts/sync-template.sh
    ```
 
-2. **Check.** Read what it reports: the files it replaced, merged, added or left alone, and any conflict. Resolve each conflict (<a href="#a-conflict">an example</a> follows).
+2. **Check.** Read what it reports: the old and the new version, the release notes of every release in between (with what your project must do under "Action needed in projects"), the files it replaced, merged, added or left alone, and any conflict. Resolve each conflict (<a href="#a-conflict">an example</a> follows).
 3. **Verify.** Run `./scripts/verify.sh --all`, so that the workflow's own tests run too.
 4. **Commit** the update on its branch.
 5. **Open a pull request** and merge it like any other change.
@@ -37,9 +37,17 @@ It updates only the files that belong to the template, and never commits or push
 
 What each file in the repository is for is in the [project map](https://github.com/taspinar/agent-codeyard/blob/main/docs/project-map.md).
 
+## Releases
+
+Agent Codeyard has version numbers `vMAJOR.MINOR.PATCH`, starting at `v0.1.0`. While the major version is 0, MINOR rises for new or changed behaviour and PATCH for fixes only. A version is a Git tag with a [GitHub Release](https://github.com/taspinar/agent-codeyard/releases); the owner of the template makes one by hand with `./scripts/release.sh <version>`, when the CI of `main` passed, not on every merge.
+
+- `./scripts/sync-template.sh` takes the latest release. `--to v0.2.0` takes that release, `--to main` the newest commit. A template without releases is synced from its default branch, as before.
+- The sync writes `version:` next to `commit:` in `.agents/template.conf`: `v0.2.0` on a release, `v0.2.0+3` three commits after it. `./scripts/doctor.sh` shows it.
+- It prints `Agent Codeyard v0.1.0 → v0.2.0` and links the notes of each release in between.
+
 ## Versions and conflicts
 
-Work on a branch and inspect the listed template commits. `--from <commit>` chooses a known starting version, `--to <ref>` a target, and `--template <url-or-path>` another source: a URL, such as a fork, is recorded for the next sync, while a local clone is only read from, and the URL already recorded stays. Without a recorded version, the script compares files to historical template versions; an ambiguous match stops for your `--from` choice, with the oldest the safe choice. It records the new version in `.agents/template.conf`.
+Work on a branch and inspect the listed template commits. `--from <commit>` chooses a known starting version, `--to <version-or-ref>` a target, and `--template <url-or-path>` another source: a URL, such as a fork, is recorded for the next sync, while a local clone is only read from, and the URL already recorded stays. Without a recorded version, the script compares files to historical template versions; an ambiguous match stops for your `--from` choice, with the oldest the safe choice. It records the new version in `.agents/template.conf`.
 
 A conflict exits with status 1 and leaves the conflict for you to resolve. Review the result, resolve conflicts, run `./scripts/verify.sh --all`, commit and open a pull request.
 

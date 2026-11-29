@@ -156,6 +156,10 @@ grep -Fqx "project code" "$project/src/app.txt" || fail "a project file was chan
 grep -Fqx "project script" "$project/scripts/local.sh" || fail "an excluded file was overwritten"
 
 grep -Fqx "commit: $version_two" "$project/.agents/template.conf" || fail "the new template version was not recorded"
+# A template without a release keeps the behaviour from before releases
+# (Issue 549): no version is recorded or printed.
+if grep -q '^version:' "$project/.agents/template.conf"; then fail "a template without a release gave a version: $(cat "$project/.agents/template.conf")"; fi
+if grep -Fq "Agent Codeyard" "$project.out"; then fail "a template without a release printed a version: $(cat "$project.out")"; fi
 grep -Fq "Version two" "$project.out" || fail "the template's changes were not listed"
 # The script replaced itself while running and still finished.
 grep -Fqx "# line 400 added in version two" "$project/scripts/sync-template.sh" || fail "the sync script was not updated"
@@ -579,6 +583,18 @@ if [[ "$in_template" -eq 1 ]]; then
   for workflow in ci.yml guardrails.yml; do
     grep -Fxq ".github/workflows/$workflow" <<<"$handed_out" || fail "the template paths do not hand out $workflow"
   done
+  # The release script and its test are the template's own (Issue 549): its
+  # own list, with its exclusions, never hands them out. template_conf
+  # drops every exclusion, so this reads the template's file itself.
+  own_handed_out="$(
+    cd "$source_root"
+    read -r -a pathspecs <<<"$(sed -n 's/^paths: *//p' .agents/template.conf)"
+    git ls-files --cached --others --exclude-standard -- "${pathspecs[@]}"
+  )"
+  grep -Fxq "scripts/sync-template.sh" <<<"$own_handed_out" || fail "the template paths do not hand out scripts/sync-template.sh"
+  if grep -Eq '^(scripts/release\.sh|tests/release-test\.sh)$' <<<"$own_handed_out"; then
+    fail "the template paths hand out its release script or its test"
+  fi
 fi
 
 # A project has no website: it is not handed out, and a new project
@@ -1390,5 +1406,104 @@ project="$(sync_parallel own-value "# The checks." "" "parallel: 2" "lint: echo 
 [[ "$(grep '^parallel' "$project/scripts/verify.conf")" == "parallel: 2" ]] ||
   fail "a sync changed the project's own 'parallel:': $(cat "$project/scripts/verify.conf")"
 if grep -Fq "CONFLICT" "$project.out"; then fail "the project's own 'parallel:' conflicted with the template's: $(cat "$project.out")"; fi
+
+# Releases (Issue 549): a template with the release tags v0.1.0, v0.2.0 and
+# v0.3.0, a tag that is no release, and a commit after the last release on
+# its default branch. Its location on GitHub, in 'repository:', gives the
+# links to the release notes; the syncs fetch it from its local path.
+released="$tmp/released"
+mkdir -p "$released/scripts" "$released/.agents"
+git -C "$released" init -q -b main
+lines "repository: https://github.com/owner/codeyard.git" "" "paths: scripts .agents/template.conf" >"$released/.agents/template.conf"
+cp "$source_root/scripts/sync-template.sh" "$released/scripts/sync-template.sh"
+tag_release() {
+  git -C "$released" -c user.name="Sync Test" -c user.email="sync-test@example.com" tag -a "$1" -m "Agent Codeyard $1"
+}
+for release in 1 2 3; do
+  lines "release $release" >"$released/scripts/release.txt"
+  commit_all "$released" "Release $release"
+  tag_release "v0.$release.0"
+done
+release_one="$(git -C "$released" rev-parse v0.1.0^{commit})"
+release_two="$(git -C "$released" rev-parse v0.2.0^{commit})"
+release_three="$(git -C "$released" rev-parse v0.3.0^{commit})"
+lines "after release 3" >"$released/scripts/release.txt"
+commit_all "$released" "After release 3"
+git -C "$released" tag v9.0 # not a release: no MAJOR.MINOR.PATCH
+newest="$(git -C "$released" rev-parse HEAD)"
+
+# setup_released <name> <commit>: a project made from <commit>, which records it.
+setup_released() {
+  local project="$tmp/$1"
+
+  mkdir -p "$project"
+  git -C "$released" archive "$2" | tar -x -C "$project"
+  printf 'commit: %s\n' "$2" >>"$project/.agents/template.conf"
+  git -C "$project" init -q -b main
+  commit_all "$project" "Create the project from the template"
+  printf '%s\n' "$project"
+}
+expect_version() {
+  local project="$1"
+
+  grep -Fxq "commit: $2" "$project/.agents/template.conf" &&
+    [[ "$(grep -A1 '^commit:' "$project/.agents/template.conf" | sed -n 2p)" == "version: $3" ]] &&
+    [[ "$(grep -c '^version:' "$project/.agents/template.conf")" -eq 1 ]] ||
+    fail "$project does not record commit $2 and, next to it, version $3: $(cat "$project/.agents/template.conf")"
+}
+
+# Without --to: the latest release, not the default branch. The sync prints
+# the old and the new version and the notes of every release after the
+# project's, and no other.
+project="$(setup_released release-default "$release_one")"
+run_sync "$project" --template "$released" || { cat "$project.out" >&2; fail "a sync to the latest release failed"; }
+grep -Fqx "release 3" "$project/scripts/release.txt" || fail "a sync without --to did not take the latest release: $(cat "$project/scripts/release.txt")"
+expect_version "$project" "$release_three" v0.3.0
+grep -Fqx "Agent Codeyard v0.1.0 → v0.3.0" "$project.out" || fail "the old and the new version were not printed: $(cat "$project.out")"
+grep -Fqx "  v0.2.0: https://github.com/owner/codeyard/releases/tag/v0.2.0" "$project.out" &&
+  grep -Fqx "  v0.3.0: https://github.com/owner/codeyard/releases/tag/v0.3.0" "$project.out" ||
+  fail "the notes of the releases in between were not linked: $(cat "$project.out")"
+if grep -Fq "releases/tag/v0.1.0" "$project.out" || grep -Fq "v9.0" "$project.out"; then
+  fail "the sync linked the project's own release or a tag that is no release: $(cat "$project.out")"
+fi
+grep -Fq 'commit -m "Sync workflow scripts with the template (v0.3.0)"' "$project.out" || fail "the commit message does not name the version: $(cat "$project.out")"
+
+# --to with a release, also without its 'v', and --to main.
+project="$(setup_released release-to "$release_one")"
+run_sync "$project" --template "$released" --to v0.2.0 || { cat "$project.out" >&2; fail "a sync to v0.2.0 failed"; }
+grep -Fqx "release 2" "$project/scripts/release.txt" || fail "--to v0.2.0 did not take that release"
+expect_version "$project" "$release_two" v0.2.0
+grep -Fqx "Agent Codeyard v0.1.0 → v0.2.0" "$project.out" || fail "the versions of --to v0.2.0 were not printed: $(cat "$project.out")"
+if grep -Fq "releases/tag/v0.3.0" "$project.out"; then fail "a release after the target was linked: $(cat "$project.out")"; fi
+commit_all "$project" "Sync to v0.2.0"
+run_sync "$project" --template "$released" --to 0.3.0 || { cat "$project.out" >&2; fail "a sync to 0.3.0 failed"; }
+expect_version "$project" "$release_three" v0.3.0
+commit_all "$project" "Sync to v0.3.0"
+run_sync "$project" --template "$released" --to main || { cat "$project.out" >&2; fail "a sync to main failed"; }
+grep -Fqx "after release 3" "$project/scripts/release.txt" || fail "--to main did not take the default branch"
+# Between releases: the last release and the number of commits after it.
+expect_version "$project" "$newest" v0.3.0+1
+grep -Fqx "Agent Codeyard v0.3.0 → v0.3.0+1" "$project.out" || fail "the versions of --to main were not printed: $(cat "$project.out")"
+if grep -Fq "releases/tag/" "$project.out"; then fail "a sync without a release in between linked one: $(cat "$project.out")"; fi
+commit_all "$project" "Sync to main"
+
+# A project past the latest release is not taken back by a sync without --to.
+before="$(git -C "$project" rev-parse HEAD)$(git -C "$project" status --porcelain)"
+run_sync "$project" --template "$released" || { cat "$project.out" >&2; fail "a sync of a project past the latest release failed"; }
+grep -Fq "newer than the latest release, v0.3.0" "$project.out" || fail "a project past the latest release was not reported: $(cat "$project.out")"
+[[ "$(git -C "$project" rev-parse HEAD)$(git -C "$project" status --porcelain)" == "$before" ]] ||
+  fail "a sync without --to took a project past the latest release back"
+
+# A project on the latest release that records no version yet gets it, and
+# nothing else; with it recorded, it is up to date.
+project="$(setup_released release-unrecorded "$release_three")"
+run_sync "$project" --template "$released" || { cat "$project.out" >&2; fail "recording the version failed"; }
+expect_version "$project" "$release_three" v0.3.0
+[[ "$(git -C "$project" status --porcelain)" == " M .agents/template.conf" ]] ||
+  fail "recording the version changed more than the configuration: $(git -C "$project" status --porcelain)"
+commit_all "$project" "Record the version"
+run_sync "$project" --template "$released" || { cat "$project.out" >&2; fail "a second sync failed"; }
+grep -Fq "Already up to date with template commit ${release_three:0:7} (v0.3.0)" "$project.out" ||
+  fail "a project with its version recorded was not up to date: $(cat "$project.out")"
 
 echo "sync-template tests passed"

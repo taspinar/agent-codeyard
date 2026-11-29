@@ -5219,7 +5219,9 @@ A project is created as a copy of the template and does not receive later
 template changes by itself. `scripts/sync-template.sh` takes them over:
 
 ```bash
-./scripts/sync-template.sh
+./scripts/sync-template.sh                # the latest release
+./scripts/sync-template.sh --to v0.2.0    # that release
+./scripts/sync-template.sh --to main      # the newest commit of the template
 ```
 
 Run it from the primary checkout without uncommitted changes to tracked
@@ -5286,6 +5288,54 @@ path from then on, write it into `repository:` yourself.
 A template change can need a decision in the project, such as a new check or
 a changed step. Read the listed commits before merging the result; the sync
 only takes over files.
+
+### Versions and releases
+
+Agent Codeyard has version numbers `vMAJOR.MINOR.PATCH`, starting at
+`v0.1.0`. While the major version is 0, a release with new or changed
+behaviour raises MINOR, and a release with fixes only raises PATCH. The
+version is the Git tag; there is no version file. A release whose changes
+need an action in a project (a new required file, a changed setting, a
+renamed script) says so under "Action needed in projects" in its notes.
+
+**What a sync takes.** Without `--to`, `sync-template.sh` takes the latest
+release, not whatever is on the template's default branch at that moment.
+`--to v0.2.0` (or `--to 0.2.0`) takes that release, and `--to main` the
+newest commit. A template without any release keeps the behaviour from
+before: the sync takes its default branch. A project that a sync with
+`--to main` brought past the latest release stays where it is on a sync
+without `--to`; the script says so and changes nothing.
+
+**What a project records.** Next to `commit:` the sync writes `version:` in
+`.agents/template.conf`: `v0.2.0` when the commit is that release, and
+`v0.2.0+3` for a commit three commits after it, as `git describe` counts.
+`commit:` stays what the sync computes with. The sync prints the old and the
+new version, `Agent Codeyard v0.1.0 → v0.2.0`, and the link to the release
+notes of every release in between; read their "Action needed in projects"
+before merging the result. `./scripts/doctor.sh` shows the version of the
+project in its `VERSION` line. A project synced before versions existed gets
+its `version:` on its next sync.
+
+**Making a release.** Releases are made by hand by the owner of the template,
+when the owner chooses, not on every merge:
+
+```bash
+./scripts/release.sh 0.2.0
+```
+
+The script runs on `main` without uncommitted changes or untracked files
+(files that Git ignores do not count), and refuses
+unless `main` is the same commit as `origin/main`, the CI of that commit
+passed (every check run on GitHub completed as success, neutral, or skipped),
+and the version is higher than the last release. It then pushes the
+annotated tag `v0.2.0` and creates the GitHub Release with the notes that
+GitHub generates from the pull requests since the previous release, plus an
+empty section "Action needed in projects": fill it in with
+`gh release edit v0.2.0`, or delete it when a project needs to do nothing.
+It pushes nothing but the tag. The script and its test
+(`tests/release-test.sh`, framework-only) are the template's own:
+`.agents/template.conf` excludes them from `paths:`, so projects do not
+receive them.
 
 ## Assessing an existing repository
 

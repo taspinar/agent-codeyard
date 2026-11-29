@@ -10,6 +10,12 @@ results, and reviewing changes before they are merged.
 
 **Get Started:** <https://agentcodeyard.com/docs/#quick-start>
 
+**Version:** releases are numbered `vMAJOR.MINOR.PATCH`, starting at
+`v0.1.0`; the current one and the notes of each are on the
+[releases page](https://github.com/taspinar/agent-codeyard/releases/latest).
+A project records the version it has in `.agents/template.conf`, and
+`./scripts/sync-template.sh` takes the latest release.
+
 ## How it works
 
 1. **Plan.** An agent questions you about the idea and writes the
