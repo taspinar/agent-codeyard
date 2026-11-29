@@ -4145,12 +4145,20 @@ correction that was recorded is not recorded again then. When
 `record-decision.sh` fails, nothing starts, and `status.sh` shows it as an
 owner decision.
 
-The round limit is the one of `run-feature.sh`. The queue keeps the rounds
-the owner added in `.agents/queue/<issue>/rounds` and starts the run with
-`--rounds +<sum> --decision <link of the newest>`: `--rounds` without a
-terminal is accepted only with `--decision`, and only when the Issue's block
-holds a decision with that source link that no later entry replaces, so the
-higher limit is always the owner's recorded word. Without `codeyard: rounds
+The round limit is the one of `run-feature.sh`. The total comes from the
+Issue's block, not from local state: the rounds decisions are the standing
+entries whose text is exactly the one the queue records ("Review rounds: the
+owner allows n more review rounds for this feature (codeyard: rounds +n)."),
+and an entry that a later one replaces adds nothing
+(`issue_decisions_rounds`, `scripts/lib/issue-comments.sh`). The queue starts
+the run with `--rounds +<their sum> --decision <link of the newest>`
+(`.agents/queue/<issue>/rounds` only keeps which comments it took, once
+each). `--rounds` without a terminal is accepted only with `--decision`, only
+when the link is the source of a standing rounds decision (a correction or
+another decision with a link is not), and only for at most the rounds that
+the standing rounds decisions add together; otherwise it stops and names
+both numbers, so the higher limit is always the owner's recorded word. When
+the body cannot be read, the queue passes no extra rounds. Without `codeyard: rounds
 +<n>`, a run or a fix stops before a sixth round as before, and `status.sh`
 shows "the review rounds of #<issue> are used" with the comment to write.
 

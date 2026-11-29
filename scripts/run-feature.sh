@@ -107,9 +107,10 @@ usage() {
   echo "never runs unattended, and the run record notes it as an intervention."
   echo "--rounds +<n> raises it by n. With --decision <url>, the link of an owner"
   echo "decision that raised the limit, it runs without a terminal: only when the"
-  echo "block 'Owner decisions' of the Issue holds a decision with that source link"
-  echo "that still stands. queue.sh passes it after the comment 'codeyard: rounds"
-  echo "+<n>' (docs/development.md, 'Reacting to the owner')."
+  echo "block 'Owner decisions' of the Issue holds a standing decision of review"
+  echo "rounds (queue.sh, 'codeyard: rounds +<n>') with that source link, and for at"
+  echo "most the rounds that the standing ones add together. queue.sh passes it"
+  echo "(docs/development.md, 'Reacting to the owner')."
   echo
   echo "--owner-finding takes a finding of yours on a finished feature, whose pull"
   echo "request is open, through the same steps in this one process: post the finding"
@@ -195,11 +196,14 @@ if [[ -n "$rounds" ]]; then
   if [[ -n "$rounds_decision" ]]; then
     issue_decisions_read "$issue" ||
       fail "--decision names an owner decision, but the body of Issue #$issue could not be read: $ISSUE_DECISIONS_ERROR"
-    printf '%s' "$ISSUE_DECISIONS_BODY" | jq -Rse --arg url "$rounds_decision" "$ISSUE_DECISIONS_JQ_DEFS"'
-      decision_replaced as $replaced
-      | any(decision_entries[] | select(contains("[source](\($url))")) | capture("^(?<n>[0-9]+)\\. ").n | tonumber;
-          . as $n | any($replaced[]; . == $n) | not)' >/dev/null 2>&1 ||
-      fail "--decision $rounds_decision: the block '$ISSUE_DECISIONS_HEADING' of Issue #$issue holds no standing decision with that source link, so the higher limit is not the owner's recorded decision."
+    # Only a standing decision of 'codeyard: rounds +<n>' raises the limit,
+    # and only by the rounds the standing ones add together.
+    issue_decisions_rounds "$ISSUE_DECISIONS_BODY" ||
+      fail "--decision names an owner decision, but the block '$ISSUE_DECISIONS_HEADING' of Issue #$issue could not be read."
+    awk -v url="$rounds_decision" '$2 == url { found = 1 } END { exit !found }' <<<"$ISSUE_DECISIONS_ROUNDS_ENTRIES" ||
+      fail "--decision $rounds_decision: the block '$ISSUE_DECISIONS_HEADING' of Issue #$issue holds no standing decision with that source link that adds review rounds ('$(issue_decisions_rounds_text '<n>')'), so the higher limit is not the owner's recorded decision."
+    [[ "$((rounds - MAX_ROUNDS))" -le "$ISSUE_DECISIONS_ROUNDS" ]] ||
+      fail "--decision $rounds_decision: $((rounds - MAX_ROUNDS)) more review rounds were asked for, but the standing decisions of review rounds of Issue #$issue allow $ISSUE_DECISIONS_ROUNDS more, so the higher limit is not the owner's recorded decision."
     records_intervention "raised the limit of review rounds from $MAX_ROUNDS to $rounds by the owner decision $rounds_decision"
     echo "run-feature.sh: at most $rounds review rounds in this run (--rounds, owner decision $rounds_decision), instead of $MAX_ROUNDS."
   else

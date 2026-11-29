@@ -549,12 +549,30 @@ if [[ "${RUN_FEATURE_ROUNDS_CEILING:-}" =~ ^[1-9][0-9]*$ && "$RUN_FEATURE_ROUNDS
   QUEUE_ROUNDS_CEILING="$RUN_FEATURE_ROUNDS_CEILING"
 fi
 
-# rounds_added <issue>: the sum of the rounds the owner added so far.
-rounds_added() {
-  local file="$state/$1/rounds"
+# standing_rounds <issue>: reads the rounds that the owner's standing
+# decisions of 'codeyard: rounds +<n>' add (lib/issue-comments.sh,
+# issue_decisions_rounds) into ISSUE_DECISIONS_ROUNDS and
+# ISSUE_DECISIONS_ROUNDS_ENTRIES: the Issue's block, not the local
+# .agents/queue/<issue>/rounds, decides, so a replaced decision adds nothing.
+# Without that file the queue added no rounds and the body is not read.
+# Returns 1 when the body cannot be read.
+standing_rounds() {
+  ISSUE_DECISIONS_ROUNDS=0
+  ISSUE_DECISIONS_ROUNDS_ENTRIES=""
+  [[ -s "$state/$1/rounds" ]] || return 0
+  issue_decisions_read "$1" && issue_decisions_rounds "$ISSUE_DECISIONS_BODY"
+}
 
-  [[ -s "$file" ]] || { echo 0; return 0; }
-  awk '{ s += $1 } END { print s + 0 }' "$file"
+# rounds_added <issue> [<source>]: the sum of the rounds that the owner's
+# standing decisions add, without the one with the source link <source>;
+# when the body cannot be read, the sum of .agents/queue/<issue>/rounds,
+# which is never less, so that no more is accepted than can be honored.
+rounds_added() {
+  if standing_rounds "$1"; then
+    awk -v url="${2:-}" '$2 != url { s += $1 } END { print s + 0 }' <<<"$ISSUE_DECISIONS_ROUNDS_ENTRIES"
+  else
+    awk -v url="${2:-}" '$2 != url { s += $1 } END { print s + 0 }' "$state/$1/rounds" 2>/dev/null || echo 0
+  fi
 }
 
 # rounds_hint <issue> <where>: what the owner can comment when the rounds are
@@ -570,17 +588,19 @@ rounds_hint() {
 }
 
 # rounds_options <issue>: the options of run-feature.sh for the review rounds
-# that the owner added with 'codeyard: rounds +<n>' (.agents/queue/<issue>/
-# rounds, '<n> <source>' per line): --rounds +<sum> --decision <newest>.
+# that the owner's standing decisions of 'codeyard: rounds +<n>' add
+# (standing_rounds): --rounds +<sum> --decision <the newest of them>, which
+# run-feature.sh checks against the same decisions. Nothing when none stands,
+# or when the body cannot be read: the run then has no more rounds than it
+# allows anyway.
 rounds_options() {
-  local file="$state/$1/rounds"
-  local sum url
+  local url
 
-  [[ -s "$file" ]] || return 0
-  sum="$(awk '{ s += $1 } END { print s + 0 }' "$file")"
-  url="$(tail -n 1 "$file" | cut -d ' ' -f 2)"
-  [[ "$sum" -gt 0 && -n "$url" ]] || return 0
-  printf '%s\n' --rounds "+$sum" --decision "$url"
+  standing_rounds "$1" || return 0
+  [[ "$ISSUE_DECISIONS_ROUNDS" -gt 0 ]] || return 0
+  url="$(tail -n 1 <<<"$ISSUE_DECISIONS_ROUNDS_ENTRIES" | cut -d ' ' -f 2)"
+  [[ -n "$url" ]] || return 0
+  printf '%s\n' --rounds "+$ISSUE_DECISIONS_ROUNDS" --decision "$url"
 }
 
 # start_kind <issue> <kind> [<comment>]: starts the step 'run' (run-feature.sh)
@@ -756,7 +776,7 @@ for issue in "${order[@]}"; do
         if [[ -z "$appended" ]]; then
           # Accepted only when run-feature.sh can honor the new total; else
           # it is not recorded, and stays an owner decision in status.sh.
-          room=$((QUEUE_ROUNDS_CEILING - QUEUE_ROUNDS_BASE - $(rounds_added "$issue")))
+          room=$((QUEUE_ROUNDS_CEILING - QUEUE_ROUNDS_BASE - $(rounds_added "$issue" "$url")))
           if [[ "${#more}" -gt 3 || "$more" -gt "$room" ]]; then
             [[ "$room" -gt 0 ]] || room=0
             mark "$issue" "$id" "refused: 'codeyard: rounds +$more' ($url) is more than the $room review rounds that can still be added: run-feature.sh allows at most $QUEUE_ROUNDS_CEILING rounds; it was not recorded, comment 'codeyard: rounds +<n>' with n at most $room, or continue at a terminal"
@@ -768,7 +788,7 @@ for issue in "${order[@]}"; do
           add_decision "$issue" "the owner decisions of Issue #$issue could not be read, so 'codeyard: rounds +$more' ($url) is not recorded yet: $(sed 's/^Error: //' "$state/$issue/decision.log")"
           break
         fi
-        if [[ -z "$recorded" ]] && ! recorded="$(record "$issue" "Review rounds: the owner allows $more more review rounds for this feature (codeyard: rounds +$more)." "$url")"; then
+        if [[ -z "$recorded" ]] && ! recorded="$(record "$issue" "$(issue_decisions_rounds_text "$more")" "$url")"; then
           add_decision "$issue" "record-decision.sh could not record 'codeyard: rounds +$more' ($url): $(grep -m 1 '^Error: ' "$state/$issue/decision.log" | sed 's/^Error: //'); see .agents/queue/$issue/decision.log"
           break
         fi

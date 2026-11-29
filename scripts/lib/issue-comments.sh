@@ -397,3 +397,33 @@ issue_decisions_departures() {
     | [.finding_id, (.owner_decision | tostring), (.title // "" | gsub("[\t\r\n]"; " "))] | @tsv' "$1"
 }
 
+
+# The text of the owner decision that 'codeyard: rounds +<n>' records
+# (queue.sh): the decision that raises the limit of review rounds by <n>.
+issue_decisions_rounds_text() {
+  printf 'Review rounds: the owner allows %s more review rounds for this feature (codeyard: rounds +%s).' "$1" "$1"
+}
+
+# issue_decisions_rounds <body>
+# The review rounds that the owner's standing decisions in <body>, the Issue
+# body, add: the entries whose text is exactly issue_decisions_rounds_text
+# (after the date, the account and the source link) and that no later entry
+# replaces. Sets ISSUE_DECISIONS_ROUNDS to the sum of their <n> (0 when there
+# is none) and ISSUE_DECISIONS_ROUNDS_ENTRIES to '<n> <source link>' of each,
+# one per line, oldest first. A correction, an entry that replaces another, or any
+# other text adds no rounds. Returns 1 when the body cannot be read as such.
+issue_decisions_rounds() {
+  local result
+
+  ISSUE_DECISIONS_ROUNDS=0
+  ISSUE_DECISIONS_ROUNDS_ENTRIES=""
+  result="$(printf '%s' "$1" | jq -Rsc "$ISSUE_DECISIONS_JQ_DEFS"'
+    decision_replaced as $replaced
+    | [decision_entries[]
+      | capture("^(?<num>[0-9]+)\\. [0-9]{4}-[0-9]{2}-[0-9]{2} \\(@[A-Za-z0-9-]+(\\[bot\\])?, \\[source\\]\\((?<url>https://[^\\s()]+)\\)\\): Review rounds: the owner allows (?<n>[1-9][0-9]*) more review rounds for this feature \\(codeyard: rounds \\+(?<again>[1-9][0-9]*)\\)\\.$")
+      | select(.n == .again)
+      | select(.num | tonumber | IN($replaced[]) | not)]
+    | {sum: (map(.n | tonumber) | add // 0), entries: (map("\(.n) \(.url)") | join("\n"))}' 2>/dev/null)" || return 1
+  ISSUE_DECISIONS_ROUNDS="$(jq -r '.sum' <<<"$result")"
+  ISSUE_DECISIONS_ROUNDS_ENTRIES="$(jq -r '.entries' <<<"$result")"
+}

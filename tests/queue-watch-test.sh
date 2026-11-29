@@ -506,6 +506,26 @@ rm -f "$fake/run-sleep-3"
 echo 0 >"$fake/run-exit-3"
 rm -f "$fake/run-out-3"
 
+# ------------------------------------------------------------ the rounds of the standing decisions
+
+# The rounds that the queue passes are those of the standing decisions of
+# 'codeyard: rounds +<n>' in the Issue's block, not of its local rounds file:
+# a replaced rounds decision adds nothing, a correction is never the
+# decision, and the standing ones are added together.
+standing_before="$(awk '{ s += $1 } END { print s + 0 }' "$repo/.agents/queue/3/rounds")"
+n402="$(sed -n 's/^\([0-9]*\)\. .*issuecomment-402)): Review rounds: .*/\1/p' "$tmp/gh/body-3")"
+[[ -n "$n402" ]] || fail "the decision of 'codeyard: rounds +2' (402) is not in the body of #3: $(cat "$tmp/gh/body-3")"
+decided 3 410 "Replaces decision $n402. No more rounds from that comment." >/dev/null
+decided 3 411 "Correction on pull request #30: and the title" >/dev/null
+runs_before="$(events '^run 3')"
+jq --argjson c "$(comment 409 project-owner OWNER 2099-01-09T00:00:00Z "codeyard: rounds +1")" '. + [$c]' \
+  "$tmp/gh/comments-3.json" >"$tmp/c" && mv "$tmp/c" "$tmp/gh/comments-3.json"
+queue run >/dev/null
+finished 3 run
+expected="$((standing_before - 2 + 1))"
+[[ "$(events "^run 3 --rounds +$expected --decision https://github.com/o/r/issues/1#issuecomment-409$")" -eq 1 && "$(events '^run 3')" -eq $((runs_before + 1)) ]] ||
+  fail "the run of #3 did not get the $expected rounds of the standing decisions (the replaced +2 counted, or the correction is the decision): $(cat "$fake/events")"
+
 # ------------------------------------------------------------ flaky CI
 
 # The jobs of run 7 as 'gh run view 7 --json jobs' gives them: the
