@@ -7,7 +7,9 @@ set -euo pipefail
 # higher than the last release, a branch other than main, changes to tracked
 # files or an untracked file, a main that is not origin/main, and a commit
 # whose CI did not pass; otherwise it pushes the annotated tag and creates the GitHub Release with
-# the generated notes and the section "Action needed in projects".
+# the generated notes and the section "Action needed in projects". When the
+# GitHub Release cannot be created, it deletes the tag on origin and locally,
+# writes no file, and the same version can be released again.
 
 # Run as on CI: without the user's global or system Git configuration.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -43,6 +45,7 @@ case "\$1 \$2" in
     printf '## What'"'"'s Changed\n* A change by @someone in #1\n'
     ;;
   "release create")
+    [[ -z "\${MOCK_RELEASE_FAIL:-}" ]] || { echo "HTTP 422: release creation failed" >&2; exit 1; }
     while [[ \$# -gt 0 ]]; do
       if [[ "\$1" == "--notes-file" ]]; then cp "\$2" "$tmp/notes"; fi
       shift
@@ -145,6 +148,28 @@ echo "two" >"$repo/file.txt"
 git -C "$repo" commit -qam "Two"
 git -C "$repo" push -q origin main
 git -C "$repo" tag v0.10.0-beta # not a release: ignored as the last one
+
+# The GitHub Release fails after the tag was pushed: the tag is deleted on
+# origin and locally, no file is left in the checkout, and the same version
+# is released on the next run.
+if MOCK_RELEASE_FAIL=1 release 0.2.0; then cat "$tmp/out" >&2; fail "a release whose GitHub Release failed succeeded"; fi
+grep -Fq "no release was made" "$tmp/out" || { cat "$tmp/out" >&2; fail "the failure does not say that no release was made"; }
+grep -q '^release create v0.2.0 ' "$gh_log" || fail "the failing GitHub Release was not attempted: $(cat "$gh_log")"
+grep -Fq "./scripts/release.sh 0.2.0" "$tmp/out" || fail "the failure does not say to run the same command again: $(cat "$tmp/out")"
+! git -C "$origin" rev-parse --verify --quiet refs/tags/v0.2.0 >/dev/null || fail "a failed GitHub Release left the tag v0.2.0 on origin"
+! git -C "$repo" rev-parse --verify --quiet refs/tags/v0.2.0 >/dev/null || fail "a failed GitHub Release left the tag v0.2.0 in the checkout"
+[[ -z "$(git -C "$repo" status --porcelain)" ]] || fail "a failed GitHub Release left a file in the checkout: $(git -C "$repo" status --porcelain)"
+# When origin refuses to delete the tag, the script says so and prints the
+# command; after that command the same version is released.
+printf '#!%s\nwhile read -r old new ref; do [[ "$new" != 0000000000000000000000000000000000000000 ]] || exit 1; done\n' "$bash_path" >"$origin/hooks/pre-receive"
+chmod +x "$origin/hooks/pre-receive"
+if MOCK_RELEASE_FAIL=1 release 0.2.0; then cat "$tmp/out" >&2; fail "a release whose GitHub Release failed succeeded"; fi
+grep -Fq "could not be deleted on origin" "$tmp/out" && grep -Fq "git push --delete origin refs/tags/v0.2.0" "$tmp/out" ||
+  { cat "$tmp/out" >&2; fail "the failure does not report the tag left on origin with the command to delete it"; }
+! git -C "$repo" rev-parse --verify --quiet refs/tags/v0.2.0 >/dev/null || fail "the local tag v0.2.0 was not deleted"
+[[ -z "$(git -C "$repo" status --porcelain)" ]] || fail "a failed GitHub Release left a file in the checkout: $(git -C "$repo" status --porcelain)"
+rm "$origin/hooks/pre-receive"
+git -C "$repo" push -q --delete origin refs/tags/v0.2.0
 release 0.2.0 || { cat "$tmp/out" >&2; fail "the second release failed"; }
 grep -Fq -- "-f previous_tag_name=v0.1.0" "$gh_log" || fail "the notes of the second release do not start after v0.1.0: $(cat "$gh_log")"
 [[ "$(git -C "$origin" rev-parse v0.2.0^{commit})" == "$(git -C "$repo" rev-parse HEAD)" ]] || fail "v0.2.0 was not pushed"

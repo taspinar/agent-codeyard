@@ -5332,7 +5332,10 @@ annotated tag `v0.2.0` and creates the GitHub Release with the notes that
 GitHub generates from the pull requests since the previous release, plus an
 empty section "Action needed in projects": fill it in with
 `gh release edit v0.2.0`, or delete it when a project needs to do nothing.
-It pushes nothing but the tag. The script and its test
+It pushes nothing but the tag. When the GitHub Release cannot be created,
+the script deletes the tag again on origin and locally, so no release was
+made and the same command can be run again; when the tag cannot be deleted
+on origin, it says so and prints the `git push --delete` command. The script and its test
 (`tests/release-test.sh`, framework-only) are the template's own:
 `.agents/template.conf` excludes them from `paths:`, so projects do not
 receive them.

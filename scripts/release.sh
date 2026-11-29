@@ -21,7 +21,8 @@ usage() {
   echo "than the last release. The script refuses unless it runs on a clean 'main'"
   echo "(no uncommitted changes, no untracked files), 'main' is the same commit as"
   echo "origin/main, and the CI of that commit passed. It pushes the tag and nothing"
-  echo "else."
+  echo "else. When the GitHub Release cannot be created, it deletes the tag again on"
+  echo "origin and locally, so the same command can be run again."
   echo
   echo "While the major version is 0: MINOR for new or changed behaviour, PATCH for"
   echo "fixes only. Fill in 'Action needed in projects' in the release notes, or"
@@ -123,10 +124,14 @@ git push --quiet origin "refs/tags/$version" || {
   git tag -d "$version" >/dev/null
   fail "could not push the tag $version; the local tag is removed again."
 }
-gh release create "$version" --verify-tag --title "Agent Codeyard $version" --notes-file "$work/notes" >"$work/release" || {
-  cp "$work/notes" "$root/.release-notes-$version.md" 2>/dev/null || true
-  fail "the tag $version is pushed, but the GitHub Release was not created. Create it with: gh release create $version --verify-tag --title \"Agent Codeyard $version\" --notes-file .release-notes-$version.md"
-}
+if ! gh release create "$version" --verify-tag --title "Agent Codeyard $version" --notes-file "$work/notes" >"$work/release"; then
+  # A tag without its GitHub Release is no release: take the tag back, so the
+  # same version can be released again and the next notes do not start at it.
+  git tag -d "$version" >/dev/null || true
+  git push --quiet --delete origin "refs/tags/$version" ||
+    fail "the GitHub Release of $version was not created, and the tag $version could not be deleted on origin (the local tag is deleted): no release was made. Delete it with: git push --delete origin refs/tags/$version, then run the same command again: ./scripts/release.sh ${version#v}"
+  fail "the GitHub Release of $version was not created, so the tag $version is deleted again: no release was made. Run the same command again: ./scripts/release.sh ${version#v}"
+fi
 
 echo "Released Agent Codeyard $version (${commit:0:7})${last:+, after $last}."
 echo "Release: $(tail -n 1 "$work/release")"
