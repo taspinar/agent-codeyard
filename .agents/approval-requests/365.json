@@ -1,0 +1,21 @@
+{
+  "schema": "approval-request/v1",
+  "content_tree": "dce962ed49e5ba0d2fd9e3fca371fa5b4ef2f1a6",
+  "commit": {
+    "branch": "feature/365-react-to-the-owner",
+    "parent": "95d92bb572facf5db17c62a3cfecbc60a62a1195",
+    "base": "95d92bb572facf5db17c62a3cfecbc60a62a1195"
+  },
+  "review": {
+    "round": 10,
+    "verdict": "CHANGES REQUIRED",
+    "reviewer": "codex (gpt-6-luna)"
+  },
+  "reasons": [
+    "scripts/run-feature.sh: the file defines or carries out the workflow and its gate",
+    "the independent review classified the impact on the architecture as major: The feature extends shared queue orchestration with persistent comment processing that can resume and start workflow steps, change review-round limits, and rerun CI. It changes workflow state and interfaces across `scripts/queue.sh` and `scripts/run-feature.sh`, as well as verification configuration. ",
+    "the owner recorded an exception (risk-accepted) to the blocking finding M1 of review round 10: .agents/exceptions/feature-365-react-to-the-owner-review-10-M1.json sha256 6262f5f3454be035fea034ef435471e2ec9309484b7fcd567cc78d7a86f184ce",
+    "the review could not confirm: ./scripts/verify.sh --all passes."
+  ],
+  "explanation": "Issue #365: React to the owner on GitHub: resume, fix round, extra rounds, flaky CI (supervisor 4 of 5). The merge of this feature needs the owner's approval for the reasons listed; the approval is the owner's review of the pull request on GitHub, bound to the commit by GitHub. This request asks and records; it grants nothing."
+}

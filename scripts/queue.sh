@@ -30,6 +30,15 @@ usage() {
   echo "  3. every Issue whose dependencies are merged and that has not run yet:"
   echo "     ./scripts/run-feature.sh <issue> in the background,"
   echo "     up to --max-parallel steps at a time (default 2)."
+  echo "  Before 3, the reactions to the owner on GitHub, each comment once, only of"
+  echo "  the owner, a member, or a collaborator (docs/development.md, 'Reacting to"
+  echo "  the owner'): a comment after a stop with status 3 starts the step again;"
+  echo "  'codeyard: fix' on an open pull request is recorded with record-decision.sh,"
+  echo "  then start-feature.sh --resume and run-feature.sh --owner-finding run;"
+  echo "  'codeyard: rounds +<n>' is recorded and raises the round limit of the"
+  echo "  feature by n, while the total stays within the 20 rounds of run-feature.sh"
+  echo "  (else it is not recorded and is an owner decision). A CI check that was cancelled or failed to start is re-run"
+  echo "  once; a second time it is an owner decision."
   echo "  Every running step in .agents/queue/ counts, also one of an Issue that was"
   echo "  removed from the queue file. Nothing new starts below --min-free-gb"
   echo "  gigabytes of free space where the worktrees are (default 15), read right"
@@ -56,6 +65,7 @@ fail() {
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$script_dir/lib/records.sh"
 source "$script_dir/lib/base.sh"
+source "$script_dir/lib/issue-comments.sh"
 
 [[ $# -ge 1 ]] || usage
 action="$1"
@@ -172,7 +182,7 @@ exit_file="$2"
 shift 2
 status=0
 "$@" </dev/null || status=$?
-printf "%s\n" "$status" >"$exit_file.tmp" && mv "$exit_file.tmp" "$exit_file"' \
+printf "%s\n%s\n" "$status" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$exit_file.tmp" && mv "$exit_file.tmp" "$exit_file"' \
     queue-step "$directory" "$dir/$kind.exit" "$@" >"$dir/$kind.log" 2>&1 </dev/null &
   pid=$!
   disown "$pid" 2>/dev/null || true
@@ -191,10 +201,12 @@ if [[ "$action" == reset ]]; then
     1) fail "a queue.sh run is going on: $(records_lock_describe "$RECORDS_LOCK_HOLDER"); run reset again when it has ended." ;;
     *) fail "the lock of the queue cannot be created in $state/lock." ;;
   esac
-  [[ "$(step_state "$reset_issue" run)" != running && "$(step_state "$reset_issue" update)" != running ]] ||
+  [[ "$(step_state "$reset_issue" run)" != running && "$(step_state "$reset_issue" update)" != running &&
+    "$(step_state "$reset_issue" fix)" != running ]] ||
     fail "a step of #$reset_issue is running; it is not reset."
   rm -f "${state:?}/$reset_issue/run.exit" "${state:?}/$reset_issue/run.process" \
-    "${state:?}/$reset_issue/update.exit" "${state:?}/$reset_issue/update.process" "${state:?}/$reset_issue/update.key"
+    "${state:?}/$reset_issue/update.exit" "${state:?}/$reset_issue/update.process" "${state:?}/$reset_issue/update.key" \
+    "${state:?}/$reset_issue/fix.exit" "${state:?}/$reset_issue/fix.process"
   echo "#$reset_issue is reset: the next ./scripts/queue.sh run starts it when it is ready."
   exit 0
 fi
@@ -349,6 +361,7 @@ for dir in "$state"/*/; do
   [[ "$issue" =~ ^[0-9]+$ ]] || continue
   [[ "$(step_state "$issue" run)" != running ]] || running=$((running + 1))
   [[ "$(step_state "$issue" update)" != running ]] || running=$((running + 1))
+  [[ "$(step_state "$issue" fix)" != running ]] || running=$((running + 1))
 done
 
 # ------------------------------------------------------------ after a merge
@@ -366,7 +379,8 @@ for issue in "${order[@]}"; do
   if [[ -z "$worktree" ]]; then
     continue
   fi
-  if [[ "$(step_state "$issue" run)" == running || "$(step_state "$issue" update)" == running || -n "$(lock_holder "$issue")" ]]; then
+  if [[ "$(step_state "$issue" run)" == running || "$(step_state "$issue" update)" == running ||
+    "$(step_state "$issue" fix)" == running || -n "$(lock_holder "$issue")" ]]; then
     reason[$issue]="its pull request is merged; its worktree is removed when its session has ended"
     continue
   fi
@@ -411,6 +425,10 @@ for issue in "${order[@]}"; do
     reason[$issue]="pull request #$number conflicts with its base; update-feature.sh is bringing it up to date"
     continue
   fi
+  if [[ "$(step_state "$issue" fix)" == running ]]; then
+    reason[$issue]="pull request #$number conflicts with its base; the fix of the owner's correction runs first"
+    continue
+  fi
   if [[ -z "$worktree" ]]; then
     reason[$issue]="pull request #$number conflicts with its base, and the feature has no worktree here"
     continue
@@ -450,6 +468,495 @@ for issue in "${order[@]}"; do
   fi
 done
 
+# ------------------------------------------------------------ the owner's comments
+
+# The owner reacts on GitHub, and the queue acts on it by fixed rules
+# (docs/development.md, "Reacting to the owner"): the comments of the Issue
+# and of its open pull request, oldest first, each at most once. What was
+# done with a comment is kept in .agents/queue/<issue>/comment-<id>. Only a
+# comment of the owner, a member, or a collaborator acts, never a report of
+# the workflow (as lib/issue-comments.sh):
+#
+# - 'codeyard: rounds +<n>' at the start: the limit of review rounds of the
+#   feature rises by n, recorded as an owner decision (record-decision.sh);
+#   a step that stopped on the used rounds starts again with it. A total
+#   above the ceiling of run-feature.sh is refused unrecorded, and stays an
+#   owner decision.
+# - 'codeyard: fix' at the start, while a pull request of the feature is
+#   open: the correction is recorded as an owner decision first, then the
+#   implementer is resumed with it (start-feature.sh --resume) and
+#   run-feature.sh --owner-finding reviews, fixes, finishes and republishes.
+# - any other comment, written after a step stopped with status 3 (a
+#   question for the owner): the answer; the step starts again.
+#
+# A command written before the queue first watched the feature
+# (.agents/queue/<issue>/watch.since) is an old one and does nothing. An
+# action that cannot start now (a limit, a running step) leaves the comment
+# for the next pass, and the later comments of the Issue with it.
+
+REACT_TRUSTED_JQ='
+  def own: (.body // "") | test("\\A\\s*<!-- (workflow-report|post-merge-evidence|run-records-summary)\\b");
+  def trusted: .association as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null;'
+
+# comments_of <number>: the comments of the Issue or pull request <number>,
+# as one JSON array.
+comments_of() {
+  local raw
+
+  raw="$(cd "$primary" && gh api "repos/{owner}/{repo}/issues/$1/comments" --paginate \
+    --jq '.[] | {id, url: .html_url, login: .user.login, association: .author_association, created_at, body} | tojson' \
+    </dev/null 2>/dev/null)" || return 1
+  printf '%s\n' "$raw" | jq -Rsc '[split("\n")[] | select(length > 0) | fromjson]' 2>/dev/null
+}
+
+# add_decision <issue> <text>: one more owner decision of the queue for the
+# Issue, after those of the pass before it.
+add_decision() {
+  decision[$1]="${decision[$1]:+${decision[$1]}; and }$2"
+}
+
+# start_blocked <issue>: succeeds, with the reason in blocked_reason, when
+# no step of the Issue may start now: the stopped queue, a busy worktree, the
+# disk limit (also an owner decision), or --max-parallel.
+start_blocked() {
+  local holder
+
+  holder="$(lock_holder "$1")"
+  check_disk || true
+  blocked_reason=""
+  if is_stopped; then
+    blocked_reason="the queue is stopped (./scripts/queue.sh resume)"
+  elif [[ -n "$holder" ]]; then
+    blocked_reason="its worktree is busy: $holder"
+  elif [[ -n "$disk_reason" ]]; then
+    blocked_reason="$disk_reason"
+    add_decision "$1" "free disk space: $disk_reason"
+  elif [[ "$running" -ge "$max_parallel" ]]; then
+    blocked_reason="$running of $max_parallel steps are running (--max-parallel)"
+  else
+    return 1
+  fi
+  return 0
+}
+
+# The review rounds that run-feature.sh allows without --rounds, and the most
+# that --rounds may allow, with the same lowering by RUN_FEATURE_ROUNDS_CEILING
+# (scripts/run-feature.sh, MAX_ROUNDS and ROUNDS_CEILING): the rounds the
+# owner adds are accepted only while the run can honor them.
+QUEUE_ROUNDS_BASE=5
+QUEUE_ROUNDS_CEILING=20
+if [[ "${RUN_FEATURE_ROUNDS_CEILING:-}" =~ ^[1-9][0-9]*$ && "$RUN_FEATURE_ROUNDS_CEILING" -lt "$QUEUE_ROUNDS_CEILING" ]]; then
+  QUEUE_ROUNDS_CEILING="$RUN_FEATURE_ROUNDS_CEILING"
+fi
+
+# rounds_added <issue>: the sum of the rounds the owner added so far.
+rounds_added() {
+  local file="$state/$1/rounds"
+
+  [[ -s "$file" ]] || { echo 0; return 0; }
+  awk '{ s += $1 } END { print s + 0 }' "$file"
+}
+
+# rounds_hint <issue> <where>: what the owner can comment when the rounds are
+# used: 'codeyard: rounds +<n>' with the most that can still be added.
+rounds_hint() {
+  local room=$((QUEUE_ROUNDS_CEILING - QUEUE_ROUNDS_BASE - $(rounds_added "$1")))
+
+  if [[ "$room" -gt 0 ]]; then
+    echo "comment 'codeyard: rounds +<n>' $2 to allow n more (at most $room)"
+  else
+    echo "the ceiling of $QUEUE_ROUNDS_CEILING review rounds of run-feature.sh is reached, so no 'codeyard: rounds +<n>' can raise it"
+  fi
+}
+
+# rounds_options <issue>: the options of run-feature.sh for the review rounds
+# that the owner added with 'codeyard: rounds +<n>' (.agents/queue/<issue>/
+# rounds, '<n> <source>' per line): --rounds +<sum> --decision <newest>.
+rounds_options() {
+  local file="$state/$1/rounds"
+  local sum url
+
+  [[ -s "$file" ]] || return 0
+  sum="$(awk '{ s += $1 } END { print s + 0 }' "$file")"
+  url="$(tail -n 1 "$file" | cut -d ' ' -f 2)"
+  [[ "$sum" -gt 0 && -n "$url" ]] || return 0
+  printf '%s\n' --rounds "+$sum" --decision "$url"
+}
+
+# start_kind <issue> <kind> [<comment>]: starts the step 'run' (run-feature.sh)
+# or 'fix' (the implementer resumed, then run-feature.sh --owner-finding) of
+# the Issue, with its agent configuration and the rounds the owner added.
+# The ID of the comment the step is started for is kept in
+# .agents/queue/<issue>/<kind>.comment before it starts (started_for).
+start_kind() {
+  local issue="$1" kind="$2" comment="${3:-}"
+  local options=() command=()
+
+  if [[ -n "$comment" ]]; then
+    printf '%s\n' "$comment" >"$state/$issue/$kind.comment.tmp" && mv "$state/$issue/$kind.comment.tmp" "$state/$issue/$kind.comment"
+  else
+    rm -f "$state/$issue/$kind.comment"
+  fi
+
+  mapfile -t options < <(rounds_options "$issue")
+  [[ -z "${agents[$issue]:-}" ]] || command=(env "AGENT_CONFIG_FILE=${agents[$issue]}")
+  if [[ "$kind" == run ]]; then
+    command+=(./scripts/run-feature.sh "$issue" ${options[@]+"${options[@]}"})
+  else
+    command+=(bash -c 'set -e; ./scripts/start-feature.sh "$1" --resume --unattended; exec ./scripts/run-feature.sh "$@" --owner-finding' \
+      queue-fix "$issue" ${options[@]+"${options[@]}"})
+  fi
+  start_step "$issue" "$kind" "$primary" "${command[@]}"
+  running=$((running + 1))
+}
+
+# started_for <issue> <comment>: the kind of the step that a pass started
+# for the comment, running or ended, when that pass stopped before it marked
+# the comment done; nothing when there is none. The step started when its
+# process record (start_step) is not older than <kind>.comment: a pass that
+# stopped between the two writes started nothing.
+started_for() {
+  local dir="$state/$1" kind
+
+  for kind in run fix; do
+    if [[ "$(cat "$dir/$kind.comment" 2>/dev/null || true)" == "$2" && -f "$dir/$kind.process" &&
+      ! "$dir/$kind.comment" -nt "$dir/$kind.process" ]]; then
+      echo "$kind"
+      return 0
+    fi
+  done
+}
+
+# rounds_used <issue> <kind>: the step ended because its review rounds were
+# used (the stop of run-feature.sh).
+rounds_used() {
+  grep -q "review rounds are used" "$state/$1/$2.log" 2>/dev/null
+}
+
+# mark <issue> <id> <outcome>: what was done with the comment, which is then
+# not acted on again.
+mark() {
+  printf '%s\n' "$3" >"$state/$1/comment-$2.tmp" && mv "$state/$1/comment-$2.tmp" "$state/$1/comment-$2"
+  echo "#$1: comment $2: $3"
+}
+
+# record <issue> <text> <source>: records an owner decision on the Issue with
+# record-decision.sh and prints its number; the output is in
+# .agents/queue/<issue>/decision.log.
+record() {
+  local status=0
+
+  (cd "$primary" && ./scripts/record-decision.sh "$1" "$2" --source "$3") >"$state/$1/decision.log" 2>&1 </dev/null || status=$?
+  [[ "$status" -eq 0 ]] || return 1
+  sed -n 's/^Recorded owner decision \([0-9][0-9]*\) on Issue.*/\1/p' "$state/$1/decision.log" | sed -n 1p
+}
+
+# recorded_decision <issue> <source>: the number of the owner decision in
+# the block of the Issue whose source link is <source>, as record-decision.sh
+# --source writes it, so that a comment recorded by a pass that stopped
+# before it marked the comment is not recorded again; nothing when there is
+# none. Returns 1, with the reason in .agents/queue/<issue>/decision.log, when
+# the body of the Issue cannot be read.
+recorded_decision() {
+  issue_decisions_read "$1" || {
+    printf 'Error: %s\n' "$ISSUE_DECISIONS_ERROR" >"$state/$1/decision.log"
+    return 1
+  }
+  printf '%s' "$ISSUE_DECISIONS_BODY" | jq -Rsr --arg url "$2" "$ISSUE_DECISIONS_JQ_DEFS"'
+    first(decision_entries[] | select(contains("[source](\($url))")) | capture("^(?<n>[0-9]+)\\. ").n) // empty'
+}
+
+# note_correction <issue> <number> <url> <text>: the correction in the
+# handoff note of the feature, which the resumed implementer reads.
+note_correction() {
+  local worktree
+
+  worktree="$(worktree_of "$1")"
+  [[ -n "$worktree" && -d "$worktree" ]] || return 0
+  mkdir -p "$worktree/.agents/handoffs"
+  {
+    echo
+    echo "## Correction of the owner ($(date -u +%Y-%m-%dT%H:%M:%SZ), recorded by queue.sh)"
+    echo
+    echo "The owner asked for a correction of the finished feature on its pull request:"
+    echo "owner decision $2 ($3). Apply it, keep the completion record and the summary"
+    echo "true for the result, and end the session; the review of the complete feature,"
+    echo "the fixes, the commit and the publication follow."
+    echo
+    printf '%s\n' "$4" | sed 's/^/> /'
+  } >>"$worktree/.agents/handoffs/$1.md"
+}
+
+for issue in "${order[@]}"; do
+  [[ "${phase[$issue]:-}" != merged ]] || continue
+  mkdir -p "$state/$issue"
+  [[ -s "$state/$issue/watch.since" ]] || date -u +%Y-%m-%dT%H:%M:%SZ >"$state/$issue/watch.since"
+  since="$(cat "$state/$issue/watch.since")"
+  pr="$(open_pr "$issue")"
+  number=""
+  [[ -z "$pr" ]] || number="$(jq -r '.number // empty' <<<"$pr")"
+  comments="$(comments_of "$issue")" || {
+    echo "Warning: the comments of Issue #$issue could not be read; the queue reacts to them in a later pass." >&2
+    continue
+  }
+  if [[ -n "$number" ]]; then
+    pr_comments="$(comments_of "$number")" || {
+      echo "Warning: the comments of pull request #$number could not be read; the queue reacts to them in a later pass." >&2
+      continue
+    }
+    comments="$(jq -c --argjson more "$pr_comments" '. + $more' <<<"$comments")"
+  fi
+
+  while IFS= read -r comment; do
+    [[ -n "$comment" ]] || continue
+    id="$(jq -r '.id' <<<"$comment")"
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    outcome="$(cat "$state/$issue/comment-$id" 2>/dev/null || true)"
+    # A refused command stays the owner's decision in every pass.
+    if [[ "$outcome" == refused:* ]]; then
+      add_decision "$issue" "${outcome#refused: }"
+      continue
+    fi
+    [[ -z "$outcome" || "$outcome" == recorded* ]] || continue
+    # A step started for the comment by a pass that stopped before it marked
+    # the comment done: the action happened, and happens once.
+    started="$(started_for "$issue" "$id")"
+    if [[ -n "$started" ]]; then
+      mark "$issue" "$id" "done: the $started step was started for this comment ($(step_state "$issue" "$started")); not started again"
+      continue
+    fi
+    url="$(jq -r '.url // ""' <<<"$comment")"
+    created="$(jq -r '.created_at // ""' <<<"$comment")"
+    if jq -e "$REACT_TRUSTED_JQ"' own' <<<"$comment" >/dev/null; then
+      mark "$issue" "$id" "ignored: a report of the workflow"
+      continue
+    fi
+    if ! jq -e "$REACT_TRUSTED_JQ"' trusted' <<<"$comment" >/dev/null; then
+      mark "$issue" "$id" "ignored: @$(jq -r '.login' <<<"$comment") ($(jq -r '.association' <<<"$comment")) is not the owner, a member, or a collaborator"
+      continue
+    fi
+    first="$(jq -r '(.body // "") | sub("^\\s+"; "") | split("\n")[0] | rtrimstr("\r")' <<<"$comment")"
+    # The steps of the feature, now.
+    busy=""
+    for kind in run update fix; do
+      [[ "$(step_state "$issue" "$kind")" != running ]] || busy="$kind"
+    done
+
+    if [[ "$first" =~ ^codeyard:[[:space:]]*rounds[[:space:]]+\+([1-9][0-9]*)[[:space:]]*$ ]]; then
+      more="${BASH_REMATCH[1]}"
+      if [[ "$created" < "$since" ]]; then
+        mark "$issue" "$id" "ignored: 'codeyard: rounds +$more' was written before the queue watched #$issue"
+        continue
+      fi
+      recorded="${outcome#recorded }"
+      if [[ "$outcome" != recorded* ]]; then
+        # A pass that stopped before it marked the comment may have recorded
+        # the decision, or added the rounds, already: each happens once.
+        appended="$(awk -v url="$url" '$2 == url { print; exit }' "$state/$issue/rounds" 2>/dev/null || true)"
+        if [[ -z "$appended" ]]; then
+          # Accepted only when run-feature.sh can honor the new total; else
+          # it is not recorded, and stays an owner decision in status.sh.
+          room=$((QUEUE_ROUNDS_CEILING - QUEUE_ROUNDS_BASE - $(rounds_added "$issue")))
+          if [[ "${#more}" -gt 3 || "$more" -gt "$room" ]]; then
+            [[ "$room" -gt 0 ]] || room=0
+            mark "$issue" "$id" "refused: 'codeyard: rounds +$more' ($url) is more than the $room review rounds that can still be added: run-feature.sh allows at most $QUEUE_ROUNDS_CEILING rounds; it was not recorded, comment 'codeyard: rounds +<n>' with n at most $room, or continue at a terminal"
+            add_decision "$issue" "$(sed 's/^refused: //' "$state/$issue/comment-$id")"
+            continue
+          fi
+        fi
+        if ! recorded="$(recorded_decision "$issue" "$url")"; then
+          add_decision "$issue" "the owner decisions of Issue #$issue could not be read, so 'codeyard: rounds +$more' ($url) is not recorded yet: $(sed 's/^Error: //' "$state/$issue/decision.log")"
+          break
+        fi
+        if [[ -z "$recorded" ]] && ! recorded="$(record "$issue" "Review rounds: the owner allows $more more review rounds for this feature (codeyard: rounds +$more)." "$url")"; then
+          add_decision "$issue" "record-decision.sh could not record 'codeyard: rounds +$more' ($url): $(grep -m 1 '^Error: ' "$state/$issue/decision.log" | sed 's/^Error: //'); see .agents/queue/$issue/decision.log"
+          break
+        fi
+        [[ -n "$appended" ]] || printf '%s %s\n' "$more" "$url" >>"$state/$issue/rounds"
+        mark "$issue" "$id" "recorded $recorded"
+      fi
+      # A step that stopped on the used rounds goes on with the higher limit.
+      again=""
+      if [[ -z "$busy" ]]; then
+        for kind in fix run; do
+          if [[ "$(step_state "$issue" "$kind")" == ended* && "$(step_state "$issue" "$kind")" != "ended 0" ]] && rounds_used "$issue" "$kind"; then
+            again="$kind"
+            break
+          fi
+        done
+      fi
+      if [[ -n "$again" ]]; then
+        if start_blocked "$issue"; then
+          reason[$issue]="'codeyard: rounds +$more' is recorded; the stopped $again step starts again when it can: $blocked_reason"
+          break
+        fi
+        start_kind "$issue" "$again" "$id"
+        mark "$issue" "$id" "done: $more more review rounds (owner decision $recorded); the $again step started again"
+      else
+        mark "$issue" "$id" "done: $more more review rounds (owner decision $recorded) for the next run of #$issue"
+      fi
+
+    elif [[ "$first" =~ ^codeyard:[[:space:]]*fix([[:space:]]|$) ]]; then
+      if [[ "$created" < "$since" ]]; then
+        mark "$issue" "$id" "ignored: 'codeyard: fix' was written before the queue watched #$issue"
+        continue
+      fi
+      if [[ -z "$number" ]]; then
+        mark "$issue" "$id" "ignored: 'codeyard: fix' needs an open pull request of #$issue"
+        continue
+      fi
+      if [[ -n "$busy" ]]; then
+        reason[$issue]="pull request #$number is open; the owner's correction waits for the running $busy step"
+        break
+      fi
+      text="$(jq -r '(.body // "") | sub("^\\s+"; "") | sub("^codeyard:\\s*fix[ \t]*"; "") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "")' <<<"$comment")"
+      [[ -n "$text" ]] || text="see the comment"
+      if [[ "$outcome" == recorded* ]]; then
+        recorded="${outcome#recorded }"
+      elif ! recorded="$(recorded_decision "$issue" "$url")"; then
+        add_decision "$issue" "the owner decisions of Issue #$issue could not be read, so the correction ($url) is not recorded yet and no fix started: $(sed 's/^Error: //' "$state/$issue/decision.log")"
+        break
+      elif [[ -n "$recorded" ]]; then
+        # Recorded by a pass that stopped before it marked the comment.
+        mark "$issue" "$id" "recorded $recorded"
+      elif ! recorded="$(record "$issue" "Correction on pull request #$number: $text" "$url")"; then
+        add_decision "$issue" "record-decision.sh could not record the correction ($url), so no fix started: $(grep -m 1 '^Error: ' "$state/$issue/decision.log" | sed 's/^Error: //'); see .agents/queue/$issue/decision.log"
+        break
+      else
+        mark "$issue" "$id" "recorded $recorded"
+      fi
+      if start_blocked "$issue"; then
+        reason[$issue]="pull request #$number is open; the owner's correction (owner decision $recorded) is recorded, and its fix starts when it can: $blocked_reason"
+        break
+      fi
+      note_correction "$issue" "$recorded" "$url" "$text"
+      start_kind "$issue" fix "$id"
+      mark "$issue" "$id" "done: the correction is owner decision $recorded; the fix started"
+
+    else
+      # An answer: to the newest step that stopped with status 3, when the
+      # comment is newer than that stop.
+      answered=""
+      if [[ -z "$busy" ]]; then
+        for kind in run fix; do
+          [[ "$(step_state "$issue" "$kind")" == "ended 3" ]] || continue
+          stopped_at="$(sed -n 2p "$state/$issue/$kind.exit")"
+          [[ -n "$stopped_at" ]] || continue
+          if [[ ! "$created" < "$stopped_at" ]] &&
+            { [[ -z "$answered" ]] || [[ "$state/$issue/$kind.exit" -nt "$state/$issue/$answered.exit" ]]; }; then
+            answered="$kind"
+          fi
+        done
+      fi
+      if [[ -z "$answered" ]]; then
+        mark "$issue" "$id" "seen: no stop of #$issue waits for an answer"
+        continue
+      fi
+      if start_blocked "$issue"; then
+        reason[$issue]="the owner answered; the stopped $answered step starts again when it can: $blocked_reason"
+        break
+      fi
+      start_kind "$issue" "$answered" "$id"
+      mark "$issue" "$id" "done: the answer to the stop with status 3; the $answered step started again"
+    fi
+  done < <(jq -c 'sort_by(.created_at, .id) | .[]' <<<"$comments")
+
+  # What the steps of the reactions say about the feature now.
+  fix="$(step_state "$issue" fix)"
+  case "$fix" in
+    running)
+      phase[$issue]="fixing"
+      reason[$issue]="the fix of the owner's correction runs (log .agents/queue/$issue/fix.log)"
+      ;;
+    "ended 3")
+      [[ -n "${reason[$issue]:-}" ]] || reason[$issue]="the fix of the owner's correction stopped with status 3"
+      add_decision "$issue" "the fix of the owner's correction needs your answer (log .agents/queue/$issue/fix.log): answer in a comment on the Issue, and the queue resumes it"
+      ;;
+    "ended 0") ;;
+    ended*)
+      if rounds_used "$issue" fix; then
+        add_decision "$issue" "the fix of the owner's correction stopped: its review rounds are used (log .agents/queue/$issue/fix.log); $(rounds_hint "$issue" "on the Issue or its pull request")"
+      else
+        add_decision "$issue" "the fix of the owner's correction stopped with status ${fix#ended }: $(grep -E '^(run-feature.sh stopped|Error): ' "$state/$issue/fix.log" 2>/dev/null | tail -n 1 || true) (log .agents/queue/$issue/fix.log)"
+      fi
+      ;;
+  esac
+done
+
+# ------------------------------------------------------------ flaky CI
+
+# A CI check of an open pull request of the queue that failed with a
+# cancellation or an infrastructure error (not a test failure) is re-run
+# once for the head commit; .agents/queue/<issue>/ci-reruns keeps '<head>
+# TAB <check> TAB <link> TAB <time of the re-run, UTC>'. When it fails so
+# again, the owner decides. A later result is the second failure when its
+# link differs, or when it started at or after the re-run (startedAt): right
+# after a re-run gh pr checks can still show the old result, which started
+# before it, and a result without startedAt raises nothing. A line in the
+# older format without the time knows only the link.
+FLAKY_STATES="CANCELLED STARTUP_FAILURE"
+# started_since <startedAt> <re-run time>: true when both are times and the
+# check started at or after the re-run (fractions of a second are dropped).
+started_since() {
+  [[ -n "$1" && -n "$2" ]] || return 1
+  jq -en --arg started "$1" --arg rerun "$2" \
+    'def t: sub("\\.[0-9]+"; "") | fromdateiso8601;
+     ($started | t) >= ($rerun | t)' >/dev/null 2>&1
+}
+for issue in "${order[@]}"; do
+  [[ "${phase[$issue]:-}" == published ]] || continue
+  pr="$(open_pr "$issue")"
+  [[ -n "$pr" ]] || continue
+  number="$(jq -r .number <<<"$pr")"
+  head="$(jq -r '.headRefOid // ""' <<<"$pr")"
+  checks="$(cd "$primary" && gh pr checks "$number" --json name,state,link,startedAt </dev/null 2>/dev/null)" || true
+  jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1 || continue
+  while IFS=$'\t' read -r name check_state link started; do
+    [[ -n "$name" ]] || continue
+    [[ " $FLAKY_STATES " == *" $check_state "* ]] || continue
+    reruns="$state/$issue/ci-reruns"
+    earlier_line="$(awk -F '\t' -v head="$head" -v name="$name" '$1 == head && $2 == name { print $3 "\t" $4 }' "$reruns" 2>/dev/null | tail -n 1)" || earlier_line=""
+    IFS=$'\t' read -r earlier rerun_time <<<"$earlier_line" || true
+    if [[ -z "$earlier" ]]; then
+      ! is_stopped || continue
+      # The number after /job/ in the link is not always the job's
+      # databaseId that 'gh run rerun --job' takes (gh run rerun --help):
+      # the ID comes from the jobs of the run, by the check's name, or by
+      # that number when it is a databaseId. Without a match the failed
+      # jobs of the run are re-run.
+      link_job="$(sed -n 's#.*/jobs\{0,1\}/\([0-9][0-9]*\).*#\1#p' <<<"$link")"
+      run_id="$(sed -n 's#.*/runs/\([0-9][0-9]*\).*#\1#p' <<<"$link")"
+      job=""
+      if [[ -n "$run_id" ]]; then
+        jobs="$(cd "$primary" && gh run view "$run_id" --json jobs </dev/null 2>/dev/null)" || jobs=""
+        job="$(jq -r --arg name "$name" --arg number "$link_job" \
+          'first((.jobs // [])[] | select(.name == $name) | .databaseId),
+           first((.jobs // [])[] | select($number != "" and (.databaseId | tostring) == $number) | .databaseId)
+           | select(. != null) | tostring' <<<"$jobs" 2>/dev/null | head -n 1)" || job=""
+      fi
+      # Taken before the call: a re-run job cannot start before it.
+      rerun_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      rerun_status=0
+      if [[ -n "$job" ]]; then
+        (cd "$primary" && gh run rerun --job "$job" </dev/null) >/dev/null 2>&1 || rerun_status=$?
+      elif [[ -n "$run_id" ]]; then
+        (cd "$primary" && gh run rerun "$run_id" --failed </dev/null) >/dev/null 2>&1 || rerun_status=$?
+      else
+        rerun_status=1
+      fi
+      if [[ "$rerun_status" -ne 0 ]]; then
+        add_decision "$issue" "the CI check '$name' of pull request #$number ended with $check_state, and gh could not re-run it ($link); re-run it by hand"
+        continue
+      fi
+      mkdir -p "$state/$issue"
+      printf '%s\t%s\t%s\t%s\n' "$head" "$name" "$link" "$rerun_time" >>"$reruns"
+      echo "#$issue: re-ran the CI check '$name' of pull request #$number once, which ended with $check_state ($link)."
+    elif [[ "$earlier" != "$link" ]] || started_since "$started" "$rerun_time"; then
+      add_decision "$issue" "the CI check '$name' of pull request #$number ended with $check_state again after one re-run ($link): not re-run again; look at the CI and re-run or fix it"
+    fi
+  done < <(jq -r '.[] | [.name // "", (.state // "" | ascii_upcase), .link // "", .startedAt // ""] | @tsv' <<<"$checks")
+done
+
 # ------------------------------------------------------------ new runs
 
 for issue in "${order[@]}"; do
@@ -468,7 +975,14 @@ for issue in "${order[@]}"; do
       ;;
     ended*)
       phase[$issue]="stopped"
-      reason[$issue]="run-feature.sh ended with status ${run#ended }; the queue does not start it again (status.sh names the decision; ./scripts/queue.sh reset $issue lets the queue start it again)"
+      if [[ "$run" == "ended 3" ]]; then
+        reason[$issue]="run-feature.sh ended with status 3: it needs your answer; a comment of yours on the Issue starts it again"
+      elif rounds_used "$issue" run; then
+        reason[$issue]="run-feature.sh ended with status ${run#ended }: its review rounds are used"
+        add_decision "$issue" "the review rounds of #$issue are used (log .agents/queue/$issue/run.log): $(rounds_hint "$issue" "on the Issue"), or continue at a terminal as the log says"
+      else
+        reason[$issue]="run-feature.sh ended with status ${run#ended }; the queue does not start it again (status.sh names the decision; ./scripts/queue.sh reset $issue lets the queue start it again)"
+      fi
       continue
       ;;
   esac
@@ -494,10 +1008,8 @@ for issue in "${order[@]}"; do
   elif [[ "$running" -ge "$max_parallel" ]]; then
     reason[$issue]="ready; $running of $max_parallel steps are running (--max-parallel)"
   else
-    command=(./scripts/run-feature.sh "$issue")
-    [[ -z "${agents[$issue]}" ]] || command=(env "AGENT_CONFIG_FILE=${agents[$issue]}" ./scripts/run-feature.sh "$issue")
-    start_step "$issue" run "$primary" "${command[@]}"
-    running=$((running + 1))
+    # With the review rounds that the owner added (start_kind).
+    start_kind "$issue" run
     phase[$issue]="running"
     reason[$issue]="run-feature.sh runs (log .agents/queue/$issue/run.log)"
   fi

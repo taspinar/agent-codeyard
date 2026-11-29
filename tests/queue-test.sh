@@ -73,6 +73,9 @@ case "$1 $2" in
     ;;
   "repo view") echo main ;;
   "issue view") echo "Title $3" ;;
+  # No comments and no checks: the reactions (tests/queue-watch-test.sh).
+  "api "*) ;;
+  "pr checks") echo '[]' ;;
   *) exit 1 ;;
 esac
 GH
@@ -108,7 +111,7 @@ repo="$tmp/repo"
 mkdir -p "$repo/scripts/lib" "$repo/.agents"
 cp "$source_root/scripts/queue.sh" "$source_root/scripts/status.sh" "$source_root/scripts/cleanup-worktree.sh" "$repo/scripts/"
 cp "$source_root/scripts/lib/records.sh" "$source_root/scripts/lib/experience.sh" "$source_root/scripts/lib/completion.sh" \
-  "$source_root/scripts/lib/github.sh" "$source_root/scripts/lib/base.sh" "$repo/scripts/lib/"
+  "$source_root/scripts/lib/github.sh" "$source_root/scripts/lib/base.sh" "$source_root/scripts/lib/issue-comments.sh" "$repo/scripts/lib/"
 workflow_gitignore "$repo/.gitignore"
 # The fake run-feature.sh holds the worktree lock as a run of the feature
 # does (records_wrap), makes the worktree, and waits for release-<issue>,
@@ -327,7 +330,7 @@ rm -f "$repo/.agents/queue/3/update.exit"
 queue run >/dev/null
 wait_for "$repo/.agents/queue/3/update.exit"
 [[ "$(wc -l <"$fake/updated")" -eq 2 ]] || fail "a changed pull request was not updated again"
-[[ "$(cat "$repo/.agents/queue/3/update.exit")" == 0 ]] || fail "the second update did not succeed"
+[[ "$(sed -n 1p "$repo/.agents/queue/3/update.exit")" == 0 ]] || fail "the second update did not succeed"
 
 # ------------------------------------------------------------ a busy worktree
 
@@ -378,7 +381,7 @@ grep -q "ready; the queue is stopped" <<<"$(overview 8)" || fail "#8 does not sa
 # The running step finishes.
 echo 0 >"$fake/release-6"
 wait_for "$repo/.agents/queue/6/run.exit"
-[[ "$(cat "$repo/.agents/queue/6/run.exit")" == 0 ]] || fail "the running step did not finish after the stop"
+[[ "$(sed -n 1p "$repo/.agents/queue/6/run.exit")" == 0 ]] || fail "the running step did not finish after the stop"
 queue run >/dev/null
 sleep 1
 [[ "$(wc -l <"$fake/started")" -eq 6 ]] || fail "a stopped queue started a run after its running step ended"
