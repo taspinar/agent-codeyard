@@ -483,6 +483,53 @@ grep -Fq "review of the complete feature, round 7 of at most 7" "$repo.out" || f
 grep -q "^Review: round 7, PASS" <<<"$(git -C "$repo-2-thing" log -1 --format=%B)" || fail "the commit does not name round 7"
 cat "$repo"/.agents/run/records/*.jsonl | jq -e -s 'any(.type == "intervention" and .what == "raised the limit of review rounds from 5 to 7 with --rounds")' >/dev/null ||
   fail "the raised limit is not in the run record"
+# --rounds +<n> --decision <url>: the owner's decision recorded on the Issue
+# (queue.sh, 'codeyard: rounds +<n>') stands for the terminal, only while the
+# block of the Issue holds it and no later entry replaces it.
+decision_url="https://github.com/o/r/issues/2#issuecomment-42"
+run_feature "$repo" 2 --rounds +2 --decision "$decision_url"
+[[ "$status" -ne 0 ]] && grep -Fq "holds no standing decision with that source link" "$repo.out" ||
+  fail "--decision was accepted without the decision in the Issue: $(cat "$repo.out")"
+printf '%s\n' "The feature file exists." "" "## Owner decisions" "" \
+  "1. 2026-11-28 (@project-owner, [source]($decision_url)): Review rounds: the owner allows 2 more review rounds for this feature (codeyard: rounds +2)." \
+  "2. 2026-11-28 (@project-owner, [source](https://github.com/o/r/issues/2#issuecomment-43)): Replaces decision 1. No more rounds." >"$repo.control/issue-body"
+run_feature "$repo" 2 --rounds +2 --decision "$decision_url"
+[[ "$status" -ne 0 ]] && grep -Fq "holds no standing decision with that source link" "$repo.out" ||
+  fail "--decision was accepted for a replaced decision: $(cat "$repo.out")"
+AT_TERMINAL_ENV="CODEYARD_AGENT_SESSION=1" run_at_terminal "$repo" 2 --rounds +2 --decision "$decision_url"
+[[ "$status" -ne 0 ]] && grep -Fq "it is refused in an agent session" "$repo.out" ||
+  fail "--decision was accepted in an agent session: $(cat "$repo.out")"
+sed -i '$d' "$repo.control/issue-body"
+run_feature "$repo" 2 --rounds +2 --decision "$decision_url"
+grep -Fq "at most 7 review rounds in this run (--rounds, owner decision $decision_url)" "$repo.out" ||
+  fail "the recorded decision did not raise the limit without a terminal: $(cat "$repo.out")"
+cat "$repo"/.agents/run/records/*.jsonl | jq -e -s --arg url "$decision_url" \
+  'any(.type == "intervention" and .what == "raised the limit of review rounds from 5 to 7 by the owner decision \($url)")' >/dev/null ||
+  fail "the limit raised by the decision is not in the run record"
+expect_sessions "$repo" 1 7 5 5
+# Only the rounds of the standing decisions of 'codeyard: rounds +<n>', added
+# together: a decision of +2 does not allow +15, a correction with a source
+# link allows none, and a replaced rounds decision adds nothing.
+run_feature "$repo" 2 --rounds +15 --decision "$decision_url"
+[[ "$status" -ne 0 ]] && grep -Fq "15 more review rounds were asked for, but the standing decisions of review rounds of Issue #2 allow 2 more" "$repo.out" ||
+  fail "a decision of +2 allowed +15: $(cat "$repo.out")"
+correction_url="https://github.com/o/r/issues/2#issuecomment-44"
+printf '%s\n' "2. 2026-11-28 (@project-owner, [source]($correction_url)): Keep the old file format." >>"$repo.control/issue-body"
+run_feature "$repo" 2 --rounds +1 --decision "$correction_url"
+[[ "$status" -ne 0 ]] && grep -Fq "holds no standing decision with that source link that adds review rounds" "$repo.out" ||
+  fail "a correction was accepted as a decision of review rounds: $(cat "$repo.out")"
+second_url="https://github.com/o/r/issues/2#issuecomment-45"
+printf '%s\n' "3. 2026-11-28 (@project-owner, [source]($second_url)): Review rounds: the owner allows 1 more review rounds for this feature (codeyard: rounds +1)." \
+  "4. 2026-11-28 (@project-owner, [source](https://github.com/o/r/issues/2#issuecomment-46)): Replaces decision 1. No more rounds." >>"$repo.control/issue-body"
+run_feature "$repo" 2 --rounds +3 --decision "$second_url"
+[[ "$status" -ne 0 ]] && grep -Fq "3 more review rounds were asked for, but the standing decisions of review rounds of Issue #2 allow 1 more" "$repo.out" ||
+  fail "a replaced decision of rounds still counted: $(cat "$repo.out")"
+# Two standing rounds decisions, +2 and +1, allow +3 together.
+sed -i '$d' "$repo.control/issue-body"
+run_feature "$repo" 2 --rounds +3 --decision "$second_url"
+grep -Fq "at most 8 review rounds in this run (--rounds, owner decision $second_url)" "$repo.out" ||
+  fail "two decisions of +2 and +1 did not allow +3: $(cat "$repo.out")"
+rm -f "$repo.control/issue-body"
 
 # An implementer that needs a decision, with its question in the handoff
 # note, stops the run with status 3. After the answer, the same command

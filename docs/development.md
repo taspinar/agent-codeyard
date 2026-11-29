@@ -4045,9 +4045,14 @@ running, and a second `run` while one is going on ends at once
 3. **New runs**: every Issue whose dependencies are merged, that has no open
    pull request, and that the queue has not run yet, starts
    `./scripts/run-feature.sh <issue>` in the background, in the order of the
-   file, while fewer than `--max-parallel` steps (runs and updates, default
-   2) are running. Every running step in `.agents/queue/` counts, also one
-   of an Issue that was removed from the queue file while it ran.
+   file, while fewer than `--max-parallel` steps (runs, updates, and fixes,
+   default 2) are running. Every running step in `.agents/queue/` counts,
+   also one of an Issue that was removed from the queue file while it ran.
+
+Between the conflicts and the new runs, the pass reacts to the owner on
+GitHub ("Reacting to the owner", below): the comments that answer a stop,
+correct a finished feature, or allow more review rounds, and the CI checks
+of the open pull requests that failed for no reason in the code.
 
 The process, the log, and the exit status of every step are in
 `.agents/queue/<issue>/` (`run.process`, `run.log`, `run.exit`, and the same
@@ -4095,6 +4100,82 @@ The limits:
   ended: when it returns, nothing new starts.
 
 The queue never merges: a merge is the owner's, as everywhere.
+
+#### Reacting to the owner
+
+After a stop, or on an open pull request, the owner answers or corrects on
+GitHub, and every pass of `queue.sh run` acts on it by fixed rules. It reads
+the comments of every Issue of the queue and of its open pull request (the
+conversation, not the review comments on lines), oldest first, and acts on
+each comment at most once: what it did with comment `<id>` is kept in
+`.agents/queue/<issue>/comment-<id>`, so a second pass, or a pass after a
+restart, does not act again. A pass that stopped after it recorded a
+command's decision but before it marked the comment does not record it again:
+the next pass finds the entry with the comment's link in the Issue's "Owner
+decisions" block and uses its number, and the rounds of a `codeyard: rounds
++<n>` are added to `.agents/queue/<issue>/rounds` once per comment. A step
+that the queue starts for a comment (the fix of a correction, a step started
+again by an answer or by `codeyard: rounds +<n>`) keeps the comment's ID in
+`.agents/queue/<issue>/<kind>.comment`, written before it starts; a pass that
+meets the comment not yet marked done, while that step runs or after it
+ended, marks it done and starts nothing again. Only a comment of the owner, a member, or a
+collaborator of the repository acts (its `author_association`, as for the
+comments that the agents are given); a comment of anyone else, and a report
+that the workflow published, is marked and does nothing.
+
+| Comment | When | What the queue does |
+|---|---|---|
+| any comment | a run (or a fix) stopped with status 3, a question for you, and the comment is newer than the stop | starts the same step again: `run-feature.sh <issue>`, which resumes the implementer (`start-feature.sh <issue> --resume`) and goes on with the rest of the run |
+| `codeyard: fix` at the start, the correction after it | a pull request of the feature is open | records the correction with `record-decision.sh` as an entry of the Issue's "Owner decisions" block, with the link to the comment, adds it to the handoff note, and only then resumes the implementer with it (`start-feature.sh --resume`) and runs `run-feature.sh <issue> --owner-finding`: the review of the complete feature, the fix rounds within the round limit, the commit, and the publication to the same pull request |
+| `codeyard: rounds +<n>` (1 to 15, and at most 15 over all such comments of the feature) | any time | records "the owner allows n more review rounds" as an owner decision with the link, and raises the limit of the feature by n for every later run or fix of the queue; a run or fix that stopped because its rounds were used starts again with it. A comment that would raise the limit above the 20 rounds that `run-feature.sh --rounds` allows (its ceiling, also as `RUN_FEATURE_ROUNDS_CEILING` lowers it) is not recorded and starts nothing: `status.sh` shows it as an owner decision, with the rounds that can still be added |
+
+```text
+codeyard: fix
+The empty state must say what to do next, not only that the list is empty.
+```
+
+The commands are the first line of the comment, `codeyard:` and the word,
+without other text before them. A command written before the queue first
+watched the Issue (`.agents/queue/<issue>/watch.since`) is an old one and
+does nothing, so that adding an Issue to the queue does not replay its
+history. An action that cannot start now (the stopped queue, a busy
+worktree, the disk limit, `--max-parallel`, a step of the Issue that runs)
+leaves the comment, and the later ones of the Issue, for the next pass; a
+correction that was recorded is not recorded again then. When
+`record-decision.sh` fails, nothing starts, and `status.sh` shows it as an
+owner decision.
+
+The round limit is the one of `run-feature.sh`. The total comes from the
+Issue's block, not from local state: the rounds decisions are the standing
+entries whose text is exactly the one the queue records ("Review rounds: the
+owner allows n more review rounds for this feature (codeyard: rounds +n)."),
+and an entry that a later one replaces adds nothing
+(`issue_decisions_rounds`, `scripts/lib/issue-comments.sh`). The queue starts
+the run with `--rounds +<their sum> --decision <link of the newest>`
+(`.agents/queue/<issue>/rounds` only keeps which comments it took, once
+each). `--rounds` without a terminal is accepted only with `--decision`, only
+when the link is the source of a standing rounds decision (a correction or
+another decision with a link is not), and only for at most the rounds that
+the standing rounds decisions add together; otherwise it stops and names
+both numbers, so the higher limit is always the owner's recorded word. When
+the body cannot be read, the queue passes no extra rounds. Without `codeyard: rounds
++<n>`, a run or a fix stops before a sixth round as before, and `status.sh`
+shows "the review rounds of #<issue> are used" with the comment to write.
+
+**Flaky CI.** For every open pull request of the queue, a CI check that
+ended `CANCELLED` or `STARTUP_FAILURE`, a cancellation or an error of the CI
+itself rather than a failed test, is re-run once: `gh run rerun --job`
+with the job's `databaseId`, which `gh run view <run> --json jobs` gives for
+the check's name (the number in the check's browser link is not that ID), or
+`gh run rerun <run> --failed` when the run has no such job. The re-run is recorded in `.agents/queue/<issue>/ci-reruns` for the
+head commit and the check, with the time of the re-run. When the same check
+of the same commit ends so again, it is not re-run: `status.sh` shows it as
+an owner decision. A later result counts as that second failure when its
+link differs or when its `startedAt` is at or after the re-run time; right
+after a re-run `gh pr checks` can still show the old result, which started
+before it (or has no `startedAt`), and that raises nothing. A line recorded
+without the time compares the link only. A check
+that failed (`FAILURE`) is never re-run by the queue.
 
 ### The merge approval gate
 

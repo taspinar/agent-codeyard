@@ -46,8 +46,8 @@ repairs=0
 unstable=0
 
 usage() {
-  echo "Usage: $0 <issue-number> [slug] [base-branch] [--implemented] [--risk <level>] [--rounds <m>]"
-  echo "       $0 <issue-number> --owner-finding [--risk <level>] [--rounds <m>]"
+  echo "Usage: $0 <issue-number> [slug] [base-branch] [--implemented] [--risk <level>] [--rounds <m>|+<n> [--decision <url>]]"
+  echo "       $0 <issue-number> --owner-finding [--risk <level>] [--rounds <m>|+<n> [--decision <url>]]"
   echo
   echo "Runs a feature from its Issue to an open pull request, without questions:"
   echo "start-feature.sh, then review-feature.sh, triage-review.sh, and"
@@ -105,6 +105,12 @@ usage() {
   echo "rounds were used, without the steps by hand. It is the owner's decision: it is"
   echo "refused in an agent session and without a terminal on standard input, so it"
   echo "never runs unattended, and the run record notes it as an intervention."
+  echo "--rounds +<n> raises it by n. With --decision <url>, the link of an owner"
+  echo "decision that raised the limit, it runs without a terminal: only when the"
+  echo "block 'Owner decisions' of the Issue holds a standing decision of review"
+  echo "rounds (queue.sh, 'codeyard: rounds +<n>') with that source link, and for at"
+  echo "most the rounds that the standing ones add together. queue.sh passes it"
+  echo "(docs/development.md, 'Reacting to the owner')."
   echo
   echo "--owner-finding takes a finding of yours on a finished feature, whose pull"
   echo "request is open, through the same steps in this one process: post the finding"
@@ -135,14 +141,20 @@ fail() {
 implemented=0
 owner_finding=0
 rounds=""
+rounds_decision=""
 arguments=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --implemented) implemented=1 ;;
     --owner-finding) owner_finding=1 ;;
     --rounds)
-      [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || usage
+      [[ $# -ge 2 && "$2" =~ ^\+?[1-9][0-9]*$ ]] || usage
       rounds="$2"
+      shift
+      ;;
+    --decision)
+      [[ $# -ge 2 && -n "$2" ]] || usage
+      rounds_decision="$2"
       shift
       ;;
     --risk)
@@ -167,15 +179,37 @@ records_wrap feature "$issue" "$0" ${records_arguments[@]+"${records_arguments[@
 [[ "$implemented" -eq 0 ]] || records_intervention "said with --implemented that the implementation is complete"
 # --rounds is the owner's decision at a terminal: never an agent's, and never
 # a run that nobody watches.
+# --decision <url> stands for the terminal: the owner recorded the higher
+# limit as a decision on the Issue (queue.sh, 'codeyard: rounds +<n>'), and
+# the decision must stand in the Issue's block.
+[[ -z "$rounds_decision" || -n "$rounds" ]] || usage
 if [[ -n "$rounds" ]]; then
   [[ "${CODEYARD_AGENT_SESSION:-}" != "1" ]] ||
     fail "--rounds raises the limit of review rounds, which only the owner decides; it is refused in an agent session."
-  [[ -t 0 ]] ||
-    fail "--rounds raises the limit of review rounds, which only the owner decides at a terminal; standard input must be a terminal, so it never runs unattended."
+  [[ "$rounds" != +* ]] || rounds=$((MAX_ROUNDS + ${rounds#+}))
+  if [[ -z "$rounds_decision" ]]; then
+    [[ -t 0 ]] ||
+      fail "--rounds raises the limit of review rounds, which only the owner decides at a terminal; standard input must be a terminal, so it never runs unattended."
+  fi
   [[ "$rounds" -gt "$MAX_ROUNDS" && "$rounds" -le "$ROUNDS_CEILING" ]] ||
     fail "--rounds must be more than the $MAX_ROUNDS rounds a run allows anyway, and at most $ROUNDS_CEILING: $rounds"
-  records_intervention "raised the limit of review rounds from $MAX_ROUNDS to $rounds with --rounds"
-  echo "run-feature.sh: at most $rounds review rounds in this run (--rounds), instead of $MAX_ROUNDS."
+  if [[ -n "$rounds_decision" ]]; then
+    issue_decisions_read "$issue" ||
+      fail "--decision names an owner decision, but the body of Issue #$issue could not be read: $ISSUE_DECISIONS_ERROR"
+    # Only a standing decision of 'codeyard: rounds +<n>' raises the limit,
+    # and only by the rounds the standing ones add together.
+    issue_decisions_rounds "$ISSUE_DECISIONS_BODY" ||
+      fail "--decision names an owner decision, but the block '$ISSUE_DECISIONS_HEADING' of Issue #$issue could not be read."
+    awk -v url="$rounds_decision" '$2 == url { found = 1 } END { exit !found }' <<<"$ISSUE_DECISIONS_ROUNDS_ENTRIES" ||
+      fail "--decision $rounds_decision: the block '$ISSUE_DECISIONS_HEADING' of Issue #$issue holds no standing decision with that source link that adds review rounds ('$(issue_decisions_rounds_text '<n>')'), so the higher limit is not the owner's recorded decision."
+    [[ "$((rounds - MAX_ROUNDS))" -le "$ISSUE_DECISIONS_ROUNDS" ]] ||
+      fail "--decision $rounds_decision: $((rounds - MAX_ROUNDS)) more review rounds were asked for, but the standing decisions of review rounds of Issue #$issue allow $ISSUE_DECISIONS_ROUNDS more, so the higher limit is not the owner's recorded decision."
+    records_intervention "raised the limit of review rounds from $MAX_ROUNDS to $rounds by the owner decision $rounds_decision"
+    echo "run-feature.sh: at most $rounds review rounds in this run (--rounds, owner decision $rounds_decision), instead of $MAX_ROUNDS."
+  else
+    records_intervention "raised the limit of review rounds from $MAX_ROUNDS to $rounds with --rounds"
+    echo "run-feature.sh: at most $rounds review rounds in this run (--rounds), instead of $MAX_ROUNDS."
+  fi
   MAX_ROUNDS="$rounds"
 fi
 
