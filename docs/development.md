@@ -4024,6 +4024,7 @@ The commands:
 
 ```bash
 ./scripts/queue.sh run [--max-parallel <n>] [--min-free-gb <n>] [--no-supervisor]
+                      [--supervisor-timeout <seconds>]
 ./scripts/queue.sh stop       # running steps finish; nothing new starts
 ./scripts/queue.sh resume     # undoes stop
 ./scripts/queue.sh reset <issue>   # the queue may start a run that ended again
@@ -4194,10 +4195,19 @@ accepted (Issue 366).
 |---|---|---|
 | `status` | at the end of every pass | the overview of `status.sh --json` in plain words, in `.agents/queue/supervisor/status.json`; `status.sh` shows it below its rows while the rows are the ones it was written for |
 | `criteria <issue> <comment-id>` | a comment of the owner, a member, or a collaborator on a feature whose pull request is open, written after the queue began to watch it, that is neither a command nor an answer | when it reads as a correction: proposed acceptance criteria, posted on the Issue as the supervisor's proposal |
-| `conflicts <issue>` | before the queue starts the run of an Issue | acceptance criteria that contradict another one, an owner decision, or the code of the primary checkout, posted on the Issue as a note, and for that pass an owner decision in `status.sh`; the run starts either way |
+| `conflicts <issue>` | before the queue starts the run of an Issue | acceptance criteria that contradict another one, an owner decision, or the code of the primary checkout, posted on the Issue as a note, and for that pass an owner decision in `status.sh`; the run starts either way, when after the task the queue is still not stopped, the worktree not busy, the disk above `--min-free-gb`, and `--max-parallel` not reached (read again right before the start) |
 | `screenshots <issue>` | a published pull request, when `website/reports/` of the primary checkout and of the feature's worktree hold screenshots | what changed on the screenshots that differ, posted on the pull request as a note |
 
 Its limits are fixed in the scripts, not left to the model:
+
+- **A time limit.** The pass holds the queue lock while a task runs, so
+  `queue.sh` runs each task under GNU `timeout`: `--supervisor-timeout
+  <seconds>`, else `QUEUE_SUPERVISOR_TIMEOUT`, else 600 seconds, and the
+  task's processes are killed 10 seconds after the stop signal
+  (`--kill-after`). A task that times out is a failed task: the pass says
+  "the supervisor's <task> task timed out after <n> s" in one line, the log
+  has it, it posts nothing more, and the pass goes on with its own steps as
+  without a supervisor.
 
 - **Read-only.** The session cannot change a file, and `supervise.sh`
   compares the working tree and the review and triage artifacts before and

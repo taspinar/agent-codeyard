@@ -1,14 +1,14 @@
 {
   "schema": "approval-request/v1",
-  "content_tree": "1f5584ae5c350235f78f62546593f0ffcfd9dcdf",
+  "content_tree": "48753f2d8b1a716baab89e80b657235458c9e6e8",
   "commit": {
     "branch": "feature/366-optional-a-supervisor-role",
-    "parent": "774a97a47f1f33f4cd2ee01736d41f095e370b68",
+    "parent": "dfb17283b5f3e8b4c0df504683a90775d37c50e6",
     "base": "774a97a47f1f33f4cd2ee01736d41f095e370b68"
   },
   "review": {
-    "round": 8,
-    "verdict": "PASS",
+    "round": 11,
+    "verdict": "CHANGES REQUIRED",
     "reviewer": "codex (gpt-6-luna)"
   },
   "reasons": [
@@ -18,7 +18,9 @@
     ".agents/schemas/supervisor-screenshots.schema.json: the file defines or carries out the workflow and its gate",
     ".agents/schemas/supervisor-status.schema.json: the file defines or carries out the workflow and its gate",
     "scripts/lib/agent.sh: the file defines or carries out the workflow and its gate",
-    "the independent review classified the impact on the architecture as major: The change adds a shared supervisor role to agent configuration and the queue, with judgement tasks, validation schemas, GitHub comments, and status reporting. This changes workflow infrastructure used across features. "
+    "the independent review classified the impact on the architecture as major: The feature adds a shared supervisor role to agent configuration and the queue, plus judgement tasks, validation schemas, GitHub comments, and status reporting. This changes workflow infrastructure used across features. ",
+    "the owner recorded an exception (risk-accepted) to the blocking finding M1 of review round 11: .agents/exceptions/feature-366-optional-a-supervisor-role-review-11-M1.json sha256 1923ddd4f78d48024e31d0217de68345fdd1c0c5c3904c9ba88b34522fe51a74",
+    "the review could not confirm: ./scripts/verify.sh passes"
   ],
   "explanation": "Issue #366: Optional: a supervisor role with a language model, under strict limits (supervisor 5 of 5, owner decision first). The merge of this feature needs the owner's approval for the reasons listed; the approval is the owner's review of the pull request on GitHub, bound to the commit by GitHub. This request asks and records; it grants nothing."
 }

@@ -55,8 +55,12 @@ its limits and acceptance criteria as written.
 - `queue.sh run` calls the tasks when the role is configured (and not with
   `--no-supervisor`): `criteria` for a free-text comment on a feature with
   an open pull request that no stop waits for; `conflicts` before a run
-  starts (the run starts either way); `screenshots` for a published pull
-  request with both screenshot sets; `status` at the end of the pass.
+  starts (the run starts either way, after the start conditions are read
+  again with start_blocked); `screenshots` for a published pull
+  request with both screenshot sets; `status` at the end of the pass. Each
+  task runs under GNU `timeout --kill-after` (`--supervisor-timeout`,
+  `QUEUE_SUPERVISOR_TIMEOUT`, default 600 s); a timeout is a failed task
+  (owner review on PR #552).
 - `doctor.sh`: the configured role, its read-only profile (not a writing
   role), its files (script, prompt, schemas), and the provider pair with the
   implementer (`AGENT_REVIEW_PAIRS`).

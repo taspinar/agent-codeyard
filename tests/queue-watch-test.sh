@@ -116,10 +116,12 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 GH
+# The fake df: plenty of space, or the kilobytes of df-kb when it exists.
 cat >"$tmp/bin/df" <<'DF'
 #!/usr/bin/env bash
+kb="$(cat "$FAKE_DIR/df-kb" 2>/dev/null || echo 999999999)"
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
-echo "/dev/fake 999999999 1 999999999 1% /"
+echo "/dev/fake 999999999 1 $kb 1% /"
 DF
 chmod +x "$tmp/bin/gh" "$tmp/bin/df"
 echo '[]' >"$tmp/gh/open.json"
@@ -658,5 +660,64 @@ queue run >/dev/null
 printf '#!/usr/bin/env bash\nexit 1\n' >"$repo/scripts/supervise.sh"
 queue run >/dev/null || fail "a failing supervisor failed the pass"
 grep -q "the supervisor's status task failed with status 1" <<<"$(queue run)" || fail "the failure of the supervisor is not said"
+
+# What may start is read again after the conflicts task, which takes its
+# time: a stop of the queue, or a disk that fills, during the task prevents
+# the start. The fake does that during 'conflicts' when asked to.
+cat >"$repo/scripts/supervise.sh" <<'SUPERVISE'
+#!/usr/bin/env bash
+echo "supervise $*" >>"$FAKE_DIR/events"
+if [[ "$1" == conflicts ]]; then
+  [[ ! -e "$FAKE_DIR/stop-during-$2" ]] || printf 'since=2099-01-01T00:00:00Z\n' >.agents/queue/stopped
+  [[ ! -e "$FAKE_DIR/fill-during-$2" ]] || echo 1024 >"$FAKE_DIR/df-kb"
+  [[ ! -e "$FAKE_DIR/hang-during-$2" ]] || sleep 300
+fi
+echo "supervisor $1${2:+ #$2}: nothing posted"
+SUPERVISE
+chmod +x "$repo/scripts/supervise.sh"
+echo 6 >>"$repo/.agents/queue.conf"
+: >"$fake/stop-during-6"
+queue run >/dev/null
+[[ "$(events '^supervise conflicts 6$')" -eq 1 ]] || fail "the supervisor did not read the criteria of #6: $(cat "$fake/events")"
+[[ "$(events '^run 6')" -eq 0 && ! -e "$repo/.agents/queue/6/run.process" ]] ||
+  fail "#6 started although the queue was stopped during the conflicts task: $(cat "$fake/events")"
+[[ "$(overview 6)" == "waiting: ready; the queue is stopped (./scripts/queue.sh resume) |"* ]] ||
+  fail "#6 does not say that the stop prevented its start: $(overview 6)"
+rm "$fake/stop-during-6"
+queue resume >/dev/null
+: >"$fake/fill-during-6"
+queue run >/dev/null
+[[ "$(events '^run 6')" -eq 0 ]] || fail "#6 started although the disk fell below the limit during the conflicts task: $(cat "$fake/events")"
+[[ "$(overview 6)" == "waiting: ready; 0 GB free in "*"below the limit of 15 GB"*"| free disk space: 0 GB free in "* ]] ||
+  fail "#6 does not say that the disk prevented its start, as an owner decision: $(overview 6)"
+rm "$fake/fill-during-6" "$fake/df-kb"
+queue run >/dev/null
+finished 6 run
+[[ "$(events '^run 6$')" -eq 1 ]] || fail "#6 did not start once nothing blocked it: $(cat "$fake/events")"
+
+# A supervisor task that hangs is stopped at --supervisor-timeout: the pass
+# says so, ends, releases the lock, and still starts the ready run.
+echo 7 >>"$repo/.agents/queue.conf"
+: >"$fake/hang-during-7"
+began="$(date +%s)"
+out="$(QUEUE_SUPERVISOR_TIMEOUT=1 queue run)" || fail "a supervisor task that timed out failed the pass"
+[[ $(($(date +%s) - began)) -lt 60 ]] || fail "the pass waited for the hanging supervisor task"
+grep -q "^#7: the supervisor's conflicts task timed out after 1 s" <<<"$out" || fail "the timeout is not said in one line: $out"
+grep -q "^supervisor conflicts: timed out after 1 s" "$repo/.agents/queue/supervisor/log" || fail "the timeout is not in the log"
+finished 7 run
+[[ "$(events '^run 7$')" -eq 1 ]] || fail "#7 did not start after its supervisor task timed out: $(cat "$fake/events")"
+[[ ! -e "$repo/.agents/queue/lock" ]] || fail "the queue lock was kept after the pass: $(ls -la "$repo/.agents/queue/lock")"
+rm "$fake/hang-during-7"
+out="$(queue run --supervisor-timeout 5)"
+[[ "$out" != *"Another queue.sh run"* ]] || fail "the next pass found the lock taken: $out"
+queue run --supervisor-timeout 0 >/dev/null 2>&1 && fail "--supervisor-timeout 0 was taken"
+QUEUE_SUPERVISOR_TIMEOUT=x queue run >/dev/null 2>&1 && fail "QUEUE_SUPERVISOR_TIMEOUT=x was taken"
+# The timeout applies to runs only: stop, resume and reset work with a
+# malformed QUEUE_SUPERVISOR_TIMEOUT, so the owner can always stop the queue.
+out="$(QUEUE_SUPERVISOR_TIMEOUT=x queue stop 2>&1)" || fail "stop failed with QUEUE_SUPERVISOR_TIMEOUT=x: $out"
+[[ -f "$repo/.agents/queue/stopped" ]] || fail "stop with QUEUE_SUPERVISOR_TIMEOUT=x wrote no marker"
+out="$(QUEUE_SUPERVISOR_TIMEOUT=x queue resume 2>&1)" || fail "resume failed with QUEUE_SUPERVISOR_TIMEOUT=x: $out"
+[[ ! -e "$repo/.agents/queue/stopped" ]] || fail "resume with QUEUE_SUPERVISOR_TIMEOUT=x kept the marker"
+out="$(QUEUE_SUPERVISOR_TIMEOUT=x queue reset 7 2>&1)" || fail "reset failed with QUEUE_SUPERVISOR_TIMEOUT=x: $out"
 
 echo "queue watch test passed"
