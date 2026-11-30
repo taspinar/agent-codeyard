@@ -4,7 +4,7 @@ case $0 in */*) bootstrap_dir=${0%/*} ;; *) if [ -f "$0" ]; then bootstrap_dir=.
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 [--to <ref>] [--from <commit>] [--template <url-or-path>]"
+  echo "Usage: $0 [--to <version-or-ref>] [--from <commit>] [--template <url-or-path>]"
   echo
   echo "Takes over the changes the workflow template made since the version this"
   echo "project has. Only the files listed under 'paths:' in .agents/template.conf"
@@ -18,9 +18,16 @@ usage() {
   echo "  kept and reported."
   echo "  A file the template removed is reported, never deleted."
   echo
-  echo "--to selects the template version (default: its default branch). --from"
+  echo "--to selects the template version: a release such as v0.2.0, or a branch or"
+  echo "commit; '--to main' takes the newest commit. Without --to the sync takes the"
+  echo "latest release, or the default branch of a template without releases. --from"
   echo "overrides the recorded template commit of the project. --template overrides"
   echo "the recorded location of the template."
+  echo
+  echo "The sync records the commit under 'commit:' and the version under 'version:'"
+  echo "in .agents/template.conf: v<x.y.z> on a release, v<x.y.z>+<n> for a commit"
+  echo "<n> commits after it. It prints the old and the new version and the release"
+  echo "notes of every release in between."
   echo
   echo "The script never commits or pushes. It exits 1 when a conflict is left."
   exit 1
@@ -121,6 +128,69 @@ template_git() {
   git --git-dir="$work/template.git" "$@"
 }
 
+# Releases (Issue 549): the tags v<MAJOR>.<MINOR>.<PATCH> of the template.
+# The tag is the version; a tag of another form is not a release.
+version_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+# release_tags [<git tag option>...]: prints the release tags, lowest version
+# first, that the options select.
+release_tags() {
+  local tag
+
+  while IFS= read -r tag; do
+    [[ ! "$tag" =~ $version_pattern ]] || printf '%s\n' "$tag"
+  done < <(template_git tag -l --sort=v:refname "$@" 'v*')
+}
+
+# version_of <commit>: prints the version of <commit>: the release tag
+# v<x.y.z> it carries, or v<x.y.z>+<n> when it is <n> commits after the
+# highest release it contains, as 'git describe' counts them. Prints nothing
+# when it contains no release.
+version_of() {
+  local tag
+  local count
+
+  tag="$(release_tags --merged "$1" | tail -n 1)"
+  [[ -n "$tag" ]] || return 0
+  count="$(template_git rev-list --count "$tag..$1")"
+  if [[ "$count" -eq 0 ]]; then
+    printf '%s\n' "$tag"
+  else
+    printf '%s+%s\n' "$tag" "$count"
+  fi
+}
+
+# release_link <tag>: prints the address of the release notes of <tag> on
+# GitHub, from the recorded location of the template; nothing for a
+# template that is not on GitHub.
+release_link() {
+  local location="$recorded_template"
+  local path=""
+
+  if [[ "$location" =~ ^(https?|ssh|git)://([^/@]*@)?github\.com(:[0-9]*)?/(.+)$ ]]; then
+    path="${BASH_REMATCH[4]}"
+  elif [[ "$location" =~ ^[^/@:]+@github\.com:(.+)$ ]]; then
+    path="${BASH_REMATCH[1]}"
+  fi
+  path="${path%/}"
+  path="${path%.git}"
+  [[ -n "$path" ]] || return 0
+  printf 'https://github.com/%s/releases/tag/%s\n' "$path" "$1"
+}
+
+latest_release="$(release_tags | tail -n 1)"
+# A version given without its 'v', such as '--to 0.2.0', names the release.
+if [[ -n "$to_ref" && "v${to_ref#v}" =~ $version_pattern ]] &&
+  ! template_git rev-parse --verify --quiet "$to_ref^{commit}" >/dev/null; then
+  to_ref="v${to_ref#v}"
+fi
+to_default=0
+if [[ -z "$to_ref" && -n "$latest_release" ]]; then
+  to_ref="$latest_release"
+  to_default=1
+  echo "Taking the latest release, $latest_release (--to main takes the newest commit)."
+fi
+
 target="$(template_git rev-parse --verify --quiet "${to_ref:-HEAD}^{commit}")" ||
   fail "the template has no version '${to_ref:-HEAD}'."
 
@@ -165,7 +235,9 @@ else
     elif [[ "$matches" -eq "$best" ]]; then
       candidates+=("$commit")
     fi
-  done < <(template_git rev-list "$target")
+  # The default branch when the sync takes the latest release, so that a
+  # project made from a newer commit is not taken for the release.
+  done < <(if [[ "$to_default" -eq 1 ]]; then template_git rev-list HEAD; else template_git rev-list "$target"; fi)
   [[ -n "$base" && "$best" -gt 0 ]] ||
     fail "no template version shares a file with this project. Pass --from <commit>."
   # Several versions can match equally well, when the template changed only
@@ -188,13 +260,26 @@ else
   echo "Pass --from <commit> when that is not the version the project was created from."
 fi
 recorded="$(config_value "$config" commit)"
+recorded_version="$(config_value "$config" version | sed 's/[[:space:]]*$//')"
+target_version="$(version_of "$target")"
+base_version="$(version_of "$base")"
+
+# A project that a sync with '--to main' brought past the latest release
+# stays where it is: taking the release would go back.
+if [[ "$to_default" -eq 1 && "$base" != "$target" ]] &&
+  template_git merge-base --is-ancestor "$target" "$base"; then
+  echo "The project has template commit ${base:0:7}${base_version:+ ($base_version)}, newer than the latest release, $latest_release; nothing to take."
+  echo "Run with --to main to take the newest commit."
+  exit 0
+fi
 
 template_git merge-base --is-ancestor "$base" "$target" ||
   fail "template commit ${base:0:7} is not part of version ${target:0:7}. Pass --to or --from."
 
 if [[ "$base" == "$target" && "$recorded" == "$target" &&
+  "$recorded_version" == "$target_version" &&
   "$previous_template" == "$recorded_template" ]]; then
-  echo "Already up to date with template commit ${target:0:7}."
+  echo "Already up to date with template commit ${target:0:7}${target_version:+ ($target_version)}."
   exit 0
 fi
 
@@ -206,7 +291,28 @@ if [[ "$branch" == "main" ]]; then
   echo "Created branch $branch."
 fi
 
+# version_label <version> <commit>: the version, or the commit for a template
+# without a release.
+version_label() {
+  if [[ -n "$1" ]]; then printf '%s' "$1"; else printf 'commit %s' "${2:0:7}"; fi
+}
+
 echo
+if [[ -n "$target_version$base_version" ]]; then
+  echo "Agent Codeyard $(version_label "$base_version" "$base") → $(version_label "$target_version" "$target")"
+  between=()
+  while IFS= read -r tag; do
+    [[ -n "$tag" ]] && between+=("$tag")
+  done < <(release_tags --merged "$target" --no-merged "$base")
+  if [[ "${#between[@]}" -gt 0 ]]; then
+    echo "Release notes, with what a project must do under 'Action needed in projects':"
+    for tag in "${between[@]}"; do
+      link="$(release_link "$tag")"
+      echo "  $tag: ${link:-the release $tag of the template}"
+    done
+  fi
+  echo
+fi
 if [[ "$base" == "$target" ]]; then
   echo "The project already has template commit ${target:0:7}; only recording it and its location."
 else
@@ -395,6 +501,8 @@ fi
 # the location chosen above.
 mkdir -p "$(dirname "$config")"
 [[ -f "$config" ]] || printf 'paths: %s\n' "$paths_value" >"$config"
+# The version goes on the line after 'commit:'; a template without a release
+# gives none, and a 'version:' line left from before is dropped.
 {
   has_repository=0
   has_commit=0
@@ -406,13 +514,18 @@ mkdir -p "$(dirname "$config")"
         ;;
       commit:*)
         printf 'commit: %s\n' "$target"
+        [[ -z "$target_version" ]] || printf 'version: %s\n' "$target_version"
         has_commit=1
         ;;
+      version:*) ;;
       *) printf '%s\n' "$line" ;;
     esac
   done <"$config"
   [[ "$has_repository" -eq 1 ]] || printf '\nrepository: %s\n' "$recorded_template"
-  [[ "$has_commit" -eq 1 ]] || printf '\ncommit: %s\n' "$target"
+  if [[ "$has_commit" -eq 0 ]]; then
+    printf '\ncommit: %s\n' "$target"
+    [[ -z "$target_version" ]] || printf 'version: %s\n' "$target_version"
+  fi
 } >"$work/config"
 cp "$work/config" "$config$staged_suffix"
 mv -f "$config$staged_suffix" "$config"
@@ -432,7 +545,7 @@ print_list "Added:" ${added[@]+"${added[@]}"}
 print_list "Needs your attention:" ${notes[@]+"${notes[@]}"}
 print_list "CONFLICTS, marked in the file with <<<<<<< and >>>>>>>:" ${conflicts[@]+"${conflicts[@]}"}
 echo
-echo "Recorded template commit ${target:0:7} in $config_relative."
+echo "Recorded template commit ${target:0:7}${target_version:+ ($target_version)} in $config_relative."
 echo "Nothing is committed. To undo, discard the changes with 'git checkout -- .' and"
 echo "delete the files listed under 'Added'."
 echo
@@ -442,6 +555,6 @@ else
   echo "Next:"
 fi
 echo "  ./scripts/verify.sh --all"
-echo "  git add -A && git commit -m \"Sync workflow scripts with the template (${target:0:7})\""
+echo "  git add -A && git commit -m \"Sync workflow scripts with the template (${target_version:-${target:0:7}})\""
 echo "  Push the branch and open a pull request."
 [[ "${#conflicts[@]}" -eq 0 ]] || exit 1
