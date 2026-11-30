@@ -208,6 +208,27 @@ if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
         fi
       done
     done
+    # The supervisor (Issue 366) is optional: a configured one runs with the
+    # read-only profile and needs its script, prompt, and schemas.
+    agent_lookup "$root" supervisor
+    if [[ -n "$AGENT_CONFIG_PROVIDER" ]]; then
+      supervisor_missing=""
+      for path in scripts/supervise.sh scripts/lib/supervisor.sh .agents/prompts/supervisor.md \
+        .agents/schemas/supervisor-status.schema.json .agents/schemas/supervisor-criteria.schema.json \
+        .agents/schemas/supervisor-conflicts.schema.json .agents/schemas/supervisor-screenshots.schema.json; do
+        [[ -f "$root/$path" ]] || supervisor_missing+="${supervisor_missing:+, }$path"
+      done
+      if [[ " $AGENT_WRITE_ROLES " == *" supervisor "* ]]; then
+        missing "the supervisor role is a writing role" "It must run with the read-only profile (scripts/lib/agent.sh, AGENT_WRITE_ROLES)."
+      elif [[ -n "$supervisor_missing" ]]; then
+        missing "the supervisor role is configured, but its files are missing: $supervisor_missing" \
+          "Take over the template's files with ./scripts/sync-template.sh, or remove the line 'supervisor:' from .agents/agents.conf."
+      else
+        ok "the supervisor role is configured ($AGENT_CONFIG_PROVIDER $AGENT_CONFIG_MODEL), read-only: queue.sh calls it for judgement tasks; it may only comment"
+      fi
+    else
+      ok "the supervisor role is not configured: queue.sh calls no language model"
+    fi
   else
     warn "agent configuration .agents/agents.conf was not found" \
       "Every workflow script then needs --agent and --model."

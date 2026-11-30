@@ -4,7 +4,7 @@ case $0 in */*) bootstrap_dir=${0%/*} ;; *) if [ -f "$0" ]; then bootstrap_dir=.
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 [--markdown] [--changes]"
+  echo "Usage: $0 [--markdown] [--changes] [--json]"
   echo
   echo "One overview of every feature that has a worktree or an open pull request,"
   echo "one row each: the Issue and its title, the phase of its latest run, the exit"
@@ -23,6 +23,10 @@ usage() {
   echo "queue (free disk space, an update that stopped) are added to their rows."
   echo "Run it from any checkout of the repository."
   echo
+  echo "When the supervisor (supervise.sh status, called by queue.sh) wrote the"
+  echo "overview in plain words for exactly these rows, it follows the table, marked"
+  echo "as the supervisor's; a summary of another overview is not shown."
+  echo
   echo "  --markdown  a Markdown table, for example to post as a comment"
   echo "  --changes   only what changed since the previous --changes: the changed"
   echo "              rows, the features no longer listed, and every new owner"
@@ -33,6 +37,7 @@ usage() {
   echo "              when it fails, the changes are kept and sent again next time."
   echo "              One --changes runs at a time; another waits for its lock"
   echo "              (.agents/status/lock) up to STATUS_LOCK_WAIT seconds (300)."
+  echo "  --json      the rows as one JSON array, which supervise.sh status reads"
   echo
   echo "Examples:"
   echo "  $0"
@@ -53,10 +58,12 @@ source "$script_dir/lib/github.sh"
 
 markdown=0
 changes=0
+json=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --markdown) markdown=1 ;;
     --changes) changes=1 ;;
+    --json) json=1 ;;
     *) usage ;;
   esac
   shift
@@ -621,11 +628,39 @@ render() {
   fi
 }
 
+# supervisor_summary: the overview in plain words of the supervisor
+# (supervise.sh status), only when it was written for exactly these rows.
+supervisor_summary() {
+  local file="$primary/.agents/queue/supervisor/status.json"
+
+  [[ -f "$file" ]] || return 0
+  [[ "$(jq -r '.source // ""' "$file" 2>/dev/null)" == "$(printf '%s\n' "$rows" | git hash-object --stdin)" ]] || return 0
+  jq -r --argjson markdown "$markdown" '
+    def clean: tostring | gsub("[\t\r\n]"; " ");
+    if $markdown == 1 then
+      "", "**In plain words** (the supervisor, a language model, \(.agent | clean), \(.written_at | clean); the table is the source):", "",
+      (.summary | clean),
+      (if (.features | length) > 0 then "", "Per feature:", "", (.features[] | "- #\(.issue): \(.text | clean)") else empty end),
+      (if (.owner_actions | length) > 0 then "", "For the owner:", "", (.owner_actions[] | "- #\(.issue): \(.text | clean)") else empty end)
+    else
+      "In plain words (the supervisor, a language model, \(.agent | clean), \(.written_at | clean); the rows above are the source):",
+      "  \(.summary | clean)",
+      (if (.features | length) > 0 then "  Per feature:", (.features[] | "  - #\(.issue): \(.text | clean)") else empty end),
+      (if (.owner_actions | length) > 0 then "  For the owner:", (.owner_actions[] | "  - #\(.issue): \(.text | clean)") else empty end)
+    end' "$file" 2>/dev/null || true
+}
+
+if [[ "$json" -eq 1 ]]; then
+  printf '%s\n' "$rows"
+  exit 0
+fi
+
 if [[ "$changes" -eq 0 ]]; then
   if [[ "$rows" == "[]" ]]; then
     echo "No feature has a worktree or an open pull request."
   else
     render "$rows"
+    supervisor_summary
   fi
   exit 0
 fi

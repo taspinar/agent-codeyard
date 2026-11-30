@@ -343,6 +343,7 @@ exits with status 3.
 | `finish-feature.sh` | None | Edit and confirm the commit message | The commit; when only you may merge, the approval request `.agents/approval-requests/<issue>.json` | Yes | Yes, unless it already passed for this content |
 | `publish-feature.sh` | None | Merge after the checks passed, which you follow on the pull request | The pushed branch and the pull request | Not applicable | Yes, in CI |
 | `analyze-runs.sh` | `analyst` (read-only) | Decide what to do with each proposal | An analysis report in `.agents/analysis/`, never committed | No | No |
+| `supervise.sh`, called by `queue.sh run` | `supervisor` (read-only, optional) | Decide on each proposal or note; nothing is decided for you | The status in plain words; proposed criteria and notes as comments marked as the supervisor's; records in `.agents/queue/supervisor/`, never committed | No | No |
 
 ### Checks that stop a step
 

@@ -88,8 +88,9 @@ the website describes the current template.
 | `scripts/record-decision.sh` | Records a decision of the owner as a numbered entry of the block `## Owner decisions` at the end of the Issue body, which every role of the feature reads; refuses a caller without write access |
 | `scripts/record-post-merge.sh` | After the merge, records the evidence of a pending `post_merge` criterion as an Issue comment and closes the Issue when none is left |
 | `scripts/publish-feature.sh` | Pushes the feature branch and opens its pull request, which closes the Issue only for a complete feature (or one whose only pending evidence is before the merge) and is a draft for incomplete work; names the content tree of the finish commit next to its SHA and displays the approval request; with `--wait` stays until CI finishes; shows the run figures (session time, full verifications, lead time) in the description; with `--summary` posts the totals of the run records on the Issue; never merges |
-| `scripts/status.sh` | One overview of every feature with a worktree or an open pull request: phase, exit status, verification, pull request, and the owner decision needed; `--markdown` for a comment, `--changes` for what changed, passed to the hook of `.agents/notify.conf` |
-| `scripts/queue.sh` | Runs the features of `.agents/queue.conf` with their `after-merge` dependencies, up to `--max-parallel` at a time and above a free-space limit; cleans up after a merge and updates conflicting pull requests; `stop`, `resume`, `reset` |
+| `scripts/status.sh` | One overview of every feature with a worktree or an open pull request: phase, exit status, verification, pull request, and the owner decision needed; `--markdown` for a comment, `--changes` for what changed, passed to the hook of `.agents/notify.conf`, `--json` for the supervisor; shows the supervisor's summary while it matches the rows |
+| `scripts/queue.sh` | Runs the features of `.agents/queue.conf` with their `after-merge` dependencies, up to `--max-parallel` at a time and above a free-space limit; cleans up after a merge and updates conflicting pull requests; calls the optional supervisor (`--no-supervisor` leaves it out); `stop`, `resume`, `reset` |
+| `scripts/supervise.sh` | One judgement task of the optional supervisor, a read-only language model: the status in plain words, proposed criteria from a correction in free text, conflicting criteria, what changed on the screenshots of the site; posts only comments marked as its proposals, rejects every item without a source that checks out, and never merges, records a decision, or starts a run |
 | `scripts/show-experience.sh` | Shows the experience records of a feature, with an invalid record marked as such |
 | `scripts/analyze-runs.sh` | Analyses several feature runs with a read-only agent and proposes improvements, each with its place; changes nothing |
 | `scripts/report-runs.sh` | Reports on the run records of features and planning cycles, in Markdown or JSON, without the network |
@@ -131,6 +132,7 @@ the website describes the current template.
 | `scripts/lib/scope.sh` | File-scope enforcement for write sessions: a snapshot of the worktree before and after, which leaves out the directories Git ignores as a whole |
 | `scripts/lib/planning.sh` | The lists of planning documents (the scope, its product and feature parts, the baseline, the planner's documents), which every other script sources, the planning approval check, the result rules of the Draft requirements review, and the amendments of the requirements (decision `AMEND`) |
 | `scripts/lib/template-repository.sh` | Whether the repository is the template: the one predicate with which `verify.sh` skips the framework-only self-tests outside the template and the job `scope` of `ci.yml` tells the template from a project; a doubt is never a project |
+| `scripts/lib/supervisor.sh` | The limits of the supervisor: the GitHub calls it may make (reading and commenting only), the source rule for its proposed criteria and conflicts, the rules of each task's result, and the text of the model made safe to post |
 | `scripts/lib/inherited.sh` | The approval requests and plans of the template's own Issues that a project inherited with "Use this template", and whether the repository is a project |
 
 ## Agent contracts and schemas
@@ -148,12 +150,14 @@ the website describes the current template.
 | `.agents/prompts/triage-implementer.md` | `apply-triage.sh` |
 | `.agents/prompts/analyst.md` | `analyze-runs.sh` |
 | `.agents/prompts/assessor.md` | `assess-repository.sh` |
+| `.agents/prompts/supervisor.md` | `supervise.sh` |
 | `.agents/schemas/requirements-review.schema.json` | Results of the Draft requirements review: findings with a proposed wording |
 | `.agents/schemas/review.schema.json` | Results of planning reviews |
 | `.agents/schemas/feature-review.schema.json` | Results of feature reviews: the same, with the reviewer's classification of the impact on the architecture |
 | `.agents/schemas/triage.schema.json` | Triage decisions, of a feature or a planning review |
 | `.agents/schemas/analysis.schema.json` | The result of an analysis of runs |
 | `.agents/schemas/assessment.schema.json` | The assessor's report and proposal for an assessment of a repository |
+| `.agents/schemas/supervisor-status.schema.json`, `supervisor-criteria.schema.json`, `supervisor-conflicts.schema.json`, `supervisor-screenshots.schema.json` | The result of each task of the supervisor; proposed criteria and conflicts cite their sources |
 | `.agents/schemas/approval-request.schema.json` | An approval request: references and an explanation only; `check-guardrails.sh` refuses a request with any other field |
 | `.agents/schemas/completion.schema.json` | The implementer's completion record: the status, the criteria with their evidence, the remaining work, and the checks of findings to fix; the only source of remaining work for the completion gate |
 | `.agents/schemas/exception.schema.json` | The owner's exception to one blocking review finding, bound to the review by its SHA-256 and reviewed tree |

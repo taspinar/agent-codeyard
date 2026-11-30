@@ -117,7 +117,7 @@
    ],
    "code": [
     "implementer: claude opus reviewer: codex gpt-6-luna",
-    "project-grill: claude fable project-planner: claude fable planning-reviewer: codex gpt-6-astra implementer: claude opus implementer@high: claude fable reviewer: codex gpt-6-luna triage: claude sonnet triage-implementer: claude opus triage-implementer@high: claude fable analyst: claude fable assessor: claude fable"
+    "project-grill: claude fable project-planner: claude fable planning-reviewer: codex gpt-6-astra implementer: claude opus implementer@high: claude fable reviewer: codex gpt-6-luna triage: claude sonnet triage-implementer: claude opus triage-implementer@high: claude fable analyst: claude fable assessor: claude fable supervisor: codex gpt-6-luna"
    ]
   },
   "docs/configuration-and-security/": {

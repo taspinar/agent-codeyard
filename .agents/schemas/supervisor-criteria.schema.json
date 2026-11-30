@@ -1,0 +1,71 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "is_correction",
+    "summary",
+    "criteria"
+  ],
+  "properties": {
+    "is_correction": {
+      "type": "boolean"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "criterion",
+          "from_comment",
+          "builds_on",
+          "sources"
+        ],
+        "properties": {
+          "criterion": {
+            "type": "string"
+          },
+          "from_comment": {
+            "type": "string"
+          },
+          "builds_on": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "ref",
+                "quote"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "issue",
+                    "comment",
+                    "decision",
+                    "plan",
+                    "file"
+                  ]
+                },
+                "ref": {
+                  "type": "string"
+                },
+                "quote": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

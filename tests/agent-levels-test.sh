@@ -347,7 +347,8 @@ shipped_agents() {
     'triage-implementer: claude opus' \
     'triage-implementer@high: claude fable' \
     'analyst: claude fable' \
-    'assessor: claude fable'
+    'assessor: claude fable' \
+    'supervisor: codex gpt-6-luna'
 }
 
 # The template's own .agents/agents.conf holds exactly these lines, so a line

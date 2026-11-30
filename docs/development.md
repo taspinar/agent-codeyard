@@ -1456,6 +1456,7 @@ per line:
 | `triage-implementer` | `apply-triage.sh` |
 | `analyst` | `analyze-runs.sh` (read-only) |
 | `assessor` | `assess-repository.sh` (read-only) |
+| `supervisor` | `supervise.sh`, which `queue.sh run` calls (read-only; optional, see "The supervisor") |
 
 Supported providers are `codex` and `claude`. Set each model to one your
 account supports, and use a different provider for a reviewing role than for
@@ -3868,6 +3869,7 @@ feature that has a worktree or an open pull request, from any checkout:
 ./scripts/status.sh              # in the terminal
 ./scripts/status.sh --markdown   # a table that renders on GitHub
 ./scripts/status.sh --changes    # only what changed since the last --changes
+./scripts/status.sh --json       # the rows as JSON, which the supervisor reads
 ```
 
 The columns:
@@ -4021,7 +4023,8 @@ file of the project.
 The commands:
 
 ```bash
-./scripts/queue.sh run [--max-parallel <n>] [--min-free-gb <n>]
+./scripts/queue.sh run [--max-parallel <n>] [--min-free-gb <n>] [--no-supervisor]
+                      [--supervisor-timeout <seconds>]
 ./scripts/queue.sh stop       # running steps finish; nothing new starts
 ./scripts/queue.sh resume     # undoes stop
 ./scripts/queue.sh reset <issue>   # the queue may start a run that ended again
@@ -4176,6 +4179,97 @@ after a re-run `gh pr checks` can still show the old result, which started
 before it (or has no `startedAt`), and that raises nothing. A line recorded
 without the time compares the link only. A check
 that failed (`FAILURE`) is never re-run by the queue.
+
+#### The supervisor
+
+The rules above decide what they can. Four tasks need judgement, and an
+optional role does them: `supervisor` in `.agents/agents.conf`, a language
+model that `./scripts/supervise.sh` runs with the read-only profile. The
+template configures it (`supervisor: codex gpt-6-luna`); a project that wants
+no language model in its queue removes the line, and `queue.sh run
+--no-supervisor` leaves it out for one pass. It makes the queue an agent that
+keeps running beside the runs, a change of what Codeyard is that the owner
+accepted (Issue 366).
+
+| Task | When `queue.sh run` calls it | What comes of it |
+|---|---|---|
+| `status` | at the end of every pass | the overview of `status.sh --json` in plain words, in `.agents/queue/supervisor/status.json`; `status.sh` shows it below its rows while the rows are the ones it was written for |
+| `criteria <issue> <comment-id>` | a comment of the owner, a member, or a collaborator on a feature whose pull request is open, written after the queue began to watch it, that is neither a command nor an answer | when it reads as a correction: proposed acceptance criteria, posted on the Issue as the supervisor's proposal |
+| `conflicts <issue>` | before the queue starts the run of an Issue | acceptance criteria that contradict another one, an owner decision, or the code of the primary checkout, posted on the Issue as a note, and for that pass an owner decision in `status.sh`; the run starts either way, when after the task the queue is still not stopped, the worktree not busy, the disk above `--min-free-gb`, and `--max-parallel` not reached (read again right before the start) |
+| `screenshots <issue>` | a published pull request, when `website/reports/` of the primary checkout and of the feature's worktree hold screenshots | what changed on the screenshots that differ, posted on the pull request as a note |
+
+Its limits are fixed in the scripts, not left to the model:
+
+- **A time limit.** The pass holds the queue lock while a task runs, so
+  `queue.sh` runs each task under GNU `timeout`: `--supervisor-timeout
+  <seconds>`, else `QUEUE_SUPERVISOR_TIMEOUT`, else 600 seconds, and the
+  task's processes are killed 10 seconds after the stop signal
+  (`--kill-after`). A task that times out is a failed task: the pass says
+  "the supervisor's <task> task timed out after <n> s" in one line, the log
+  has it, it posts nothing more, and the pass goes on with its own steps as
+  without a supervisor.
+
+- **Read-only.** The session cannot change a file, and `supervise.sh`
+  compares the working tree and the review and triage artifacts before and
+  after it, as `analyze-runs.sh` does: a session that changed anything is
+  discarded and nothing is posted. The script writes only under
+  `.agents/queue/supervisor/`, which Git ignores: each task's input, result,
+  what was posted, and its outcome, once per input, so that a task is not run
+  or posted twice.
+- **Comments only.** Every call to GitHub goes through `supervisor_gh`
+  (`scripts/lib/supervisor.sh`), which allows reading the Issue, its
+  comments and the pull requests, and posting a comment, and refuses any
+  other call before it is made. The supervisor never merges, never records
+  an owner decision (it does not call `record-decision.sh`, and cannot edit
+  the Issue body that holds them), never starts or resumes a run (the queue
+  does, by its rules above), and changes no gate, limit, or policy. Its
+  comments start with `<!-- workflow-report: supervisor-proposal -->` or
+  `<!-- workflow-report: supervisor-note -->`: no role gets them as the
+  owner's clarification, and the queue does not act on them. A proposal
+  becomes a requirement only when you put it in the Issue, or comment
+  `codeyard: fix`.
+- **The source rule.** Every proposed criterion and every conflict cites its
+  sources, each `{kind, ref, quote}`: the Issue (`issue`), the comment it
+  judges (`comment`), an owner decision by number (`decision`), the plan
+  (`plan`), or lines of a file of the checkout (`file`, `<path>:<line>` or
+  `<path>:<first>-<last>`, at most 200 lines, read from the commit `HEAD`).
+  The script checks that each quote, of at least ten characters other than
+  spaces, is where its source says, and that each side of an item has its
+  own source: a proposed criterion copies the passage of the comment it comes
+  from (`from_comment`), which must be in the quote of a `comment` source,
+  and the passage it changes or builds on (`builds_on`), which must be in the
+  quote of a source of another kind (the Issue, a decision, the plan, or a
+  file), and the criterion must share a word with its passage of the
+  comment; the posted proposal shows both passages; a conflict copies
+  its criterion and the other side, and each must be in the quote of a
+  source of its own: the criterion in an Issue passage, the other side in a
+  second passage of the Issue for a criterion, in the decision for a
+  decision, in a file for the code. A source that holds neither side does
+  not count.
+  An item without a source, with one that does not check out, or with a
+  side that no source supports, is rejected before posting and kept only in
+  the local record; the model is told the errors once and may correct them.
+- **A schema per task.** The result follows
+  `.agents/schemas/supervisor-<task>.schema.json`, and the script checks the
+  same rules as it checks a review: an invalid result is given back once
+  with its errors and then posts nothing. The status names only features of
+  the overview, each once, and exactly one action for the owner for each
+  row that holds an owner decision and for no other: the supervisor adds no
+  decision and leaves none out.
+- **Independence.** It does not judge its own proposals: they are not part
+  of its input. The screenshots task describes the implementer's work, so
+  `supervise.sh` refuses it when the supervisor would use the provider the
+  implementer ran with for the feature (the run records) or is configured
+  with, and `doctor.sh` warns when the two lines name the same provider.
+
+The model is told its contract in `.agents/prompts/supervisor.md`. The
+screenshots are compared by content first: only pairs that differ (at most
+`SUPERVISOR_MAX_SCREENSHOTS`, 12) are copied into
+`.agents/queue/supervisor/` for the model to open, and the rest are named as
+not looked at. The base is the last website check of the primary checkout,
+so the note is only as current as that check. The log of every call is
+`.agents/queue/supervisor/log`; a failed task is said in the pass and
+changes nothing else.
 
 ### The merge approval gate
 
