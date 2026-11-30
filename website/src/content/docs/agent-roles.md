@@ -52,6 +52,7 @@ The supported tools are Claude Code and Codex. Which models you can use depends 
 | `triage-implementer` | Fixes the findings that were selected |
 | `analyst` | Compares the runs of several features and proposes improvements, read-only (<a href="#technical-reference/learning">learning from your runs</a>) |
 | `assessor` | Writes the report and the proposal of an assessment of an existing repository, read-only (`assess-repository.sh`) |
+| `supervisor` | Optional: judgement tasks across features for the queue, read-only, comments only (<a href="#agent-roles/supervisor">the supervisor</a>) |
 
 The reviewer must use a different tool than the implementer, at every risk level: that is what makes the review independent. `review-feature.sh` refuses to start a reviewer that resolves to a tool the implementer of the feature ran with, and `doctor.sh` warns when a reviewing role and the role it reviews resolve to the same tool.
 
@@ -69,6 +70,7 @@ This is the default configuration of the template, and the one the other pages o
 | `project-grill`, `project-planner` | Claude Code, `fable` | |
 | `planning-reviewer` | Codex, `gpt-6-astra` | |
 | `analyst`, `assessor` | Claude Code, `fable` | |
+| `supervisor` | Codex, `gpt-6-luna` | |
 
 The active lines of [.agents/agents.conf](https://github.com/taspinar/agent-codeyard/blob/main/.agents/agents.conf):
 
@@ -84,9 +86,25 @@ triage-implementer: claude opus
 triage-implementer@high: claude fable
 analyst: claude fable
 assessor: claude fable
+supervisor: codex gpt-6-luna
 ```
 
 Why a stronger model at high risk: the template chose it for the features that change the workflow and its gate, after a few of its own runs. That is the experience of one repository, not a measured result for every project. Codex stays supported as implementer for a project that configures it.
+
+<a id="supervisor"></a>
+
+## The supervisor
+
+The supervisor is an optional role for the queue of features: a language model that `queue.sh run` asks for four judgements the rules cannot make. It writes the overview of `status.sh` in plain words, which `status.sh` shows below its rows while they are still the ones it described. It reads a comment of yours on a feature with an open pull request that is neither a command nor an answer, and when the comment asks for a change, it proposes acceptance criteria on the Issue. Before a run starts, it looks for acceptance criteria that contradict each other, one of your decisions, or the current code. And it describes what changed on the screenshots of the site between the base and a pull request.
+
+Its limits are kept by the scripts, not by the model:
+
+- **It proposes, you decide.** It may only read and comment. It never merges, never records a decision of yours, never starts or resumes a run, and never lowers a check or a limit; `supervise.sh` refuses any other call to GitHub before it is made. Its comments are marked as the supervisor's proposal or note, so no agent takes them as your words and the queue does not act on them. A proposed criterion becomes one only when you add it to the Issue or comment `codeyard: fix`.
+- **Every proposal names its source.** A proposed criterion or conflict cites the Issue, your comment, a recorded decision, the plan, or lines of a file, with a quote. The script checks each quote where the source says it is, and rejects an item without one before anything is posted.
+- **Checked results.** Each task has a schema for its result, checked as a review is. The session is read-only, and one that changed a file is discarded.
+- **Independent where it judges.** It does not judge its own proposals, and it describes the implementer's work only with another tool than the implementer's, which is why the shipped line gives it to Codex.
+
+Without the line `supervisor:` in `.agents/agents.conf` the queue calls no language model, and `--no-supervisor` leaves it out for one pass. `doctor.sh` checks the role, its files, and that its tool differs from the implementer's.
 
 ## Further configuration
 

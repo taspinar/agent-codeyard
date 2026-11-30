@@ -1,0 +1,24 @@
+{
+  "schema": "approval-request/v1",
+  "content_tree": "1f5584ae5c350235f78f62546593f0ffcfd9dcdf",
+  "commit": {
+    "branch": "feature/366-optional-a-supervisor-role",
+    "parent": "774a97a47f1f33f4cd2ee01736d41f095e370b68",
+    "base": "774a97a47f1f33f4cd2ee01736d41f095e370b68"
+  },
+  "review": {
+    "round": 8,
+    "verdict": "PASS",
+    "reviewer": "codex (gpt-6-luna)"
+  },
+  "reasons": [
+    ".agents/agents.conf: the file defines or carries out the workflow and its gate",
+    ".agents/schemas/supervisor-conflicts.schema.json: the file defines or carries out the workflow and its gate",
+    ".agents/schemas/supervisor-criteria.schema.json: the file defines or carries out the workflow and its gate",
+    ".agents/schemas/supervisor-screenshots.schema.json: the file defines or carries out the workflow and its gate",
+    ".agents/schemas/supervisor-status.schema.json: the file defines or carries out the workflow and its gate",
+    "scripts/lib/agent.sh: the file defines or carries out the workflow and its gate",
+    "the independent review classified the impact on the architecture as major: The change adds a shared supervisor role to agent configuration and the queue, with judgement tasks, validation schemas, GitHub comments, and status reporting. This changes workflow infrastructure used across features. "
+  ],
+  "explanation": "Issue #366: Optional: a supervisor role with a language model, under strict limits (supervisor 5 of 5, owner decision first). The merge of this feature needs the owner's approval for the reasons listed; the approval is the owner's review of the pull request on GitHub, bound to the commit by GitHub. This request asks and records; it grants nothing."
+}

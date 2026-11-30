@@ -24,14 +24,16 @@ source "$agent_library_dir/records.sh"
 source "$agent_library_dir/attribution.sh"
 source "$agent_library_dir/fingerprint.sh"
 
-AGENT_ROLES="project-grill project-planner planning-reviewer implementer reviewer triage triage-implementer analyst assessor"
+AGENT_ROLES="project-grill project-planner planning-reviewer implementer reviewer triage triage-implementer analyst assessor supervisor"
 # The roles that run for a feature, with its risk level; a '<role>@<level>'
 # line of another role never applies.
 AGENT_FEATURE_ROLES="implementer reviewer triage triage-implementer"
 AGENT_LEVELS="low medium high"
 # A reviewing role and the role whose work it reviews, which should use
-# different providers; doctor.sh checks the resolved pair.
-AGENT_REVIEW_PAIRS="reviewer:implementer planning-reviewer:project-planner planning-reviewer:project-grill"
+# different providers; doctor.sh checks the resolved pair. The supervisor
+# judges the implementer's work in one of its tasks (supervise.sh
+# screenshots), which refuses the provider the implementer ran with.
+AGENT_REVIEW_PAIRS="reviewer:implementer planning-reviewer:project-planner planning-reviewer:project-grill supervisor:implementer"
 # The roles that run with the 'write' or the 'unattended' profile; doctor.sh
 # checks the Codex sandbox when one of them uses Codex.
 AGENT_WRITE_ROLES="project-grill project-planner implementer triage-implementer"

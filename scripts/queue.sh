@@ -4,7 +4,7 @@ case $0 in */*) bootstrap_dir=${0%/*} ;; *) if [ -f "$0" ]; then bootstrap_dir=.
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 run [--max-parallel <n>] [--min-free-gb <n>]"
+  echo "Usage: $0 run [--max-parallel <n>] [--min-free-gb <n>] [--no-supervisor]"
   echo "       $0 stop | resume"
   echo "       $0 reset <issue-number>"
   echo
@@ -47,6 +47,14 @@ usage() {
   echo "  worktree whose lock another session holds (lib/records.sh). A run that"
   echo "  ended is not started again; reset lets the queue start it once more (not"
   echo "  while a pass is going on)."
+  echo "  With the role 'supervisor' in .agents/agents.conf (and without"
+  echo "  --no-supervisor), the pass calls ./scripts/supervise.sh, a read-only"
+  echo "  language model that only comments: 'criteria' for a comment of the owner"
+  echo "  on a feature with an open pull request that is no command and no answer;"
+  echo "  'conflicts' before a run starts (the run starts either way); 'screenshots'"
+  echo "  for a published pull request when website/reports/ of the primary checkout"
+  echo "  and of its worktree hold screenshots; 'status' at the end. Each runs once"
+  echo "  per input; its log is .agents/queue/supervisor/log."
   echo "  The process, the log, and the exit"
   echo "  status of every step are in .agents/queue/<issue>/, and the state of every"
   echo "  Issue in .agents/queue/overview.json, which status.sh shows."
@@ -73,6 +81,7 @@ shift
 max_parallel=2
 min_free_gb=15
 reset_issue=""
+no_supervisor=0
 case "$action" in
   run)
     while [[ $# -gt 0 ]]; do
@@ -87,6 +96,7 @@ case "$action" in
           min_free_gb="$2"
           shift
           ;;
+        --no-supervisor) no_supervisor=1 ;;
         *) usage ;;
       esac
       shift
@@ -308,6 +318,37 @@ worktree_of() {
   git -C "$primary" worktree list --porcelain | awk -v prefix="refs/heads/feature/$1-" '
     /^worktree / { path = substr($0, 10) }
     /^branch / && index($2, prefix) == 1 { print path; exit }'
+}
+
+# The supervisor (Issue 366): the optional role 'supervisor' of the agent
+# configuration, a read-only language model that supervise.sh runs for
+# judgement tasks. It only comments and keeps its records; it starts no step,
+# records no decision, and changes no limit: what the queue does stays the
+# rules of this script.
+supervisor=0
+if [[ "$no_supervisor" -eq 0 && -x "$primary/scripts/supervise.sh" ]] &&
+  grep -Eq '^supervisor:[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*$' \
+    "${AGENT_CONFIG_FILE:-$primary/.agents/agents.conf}" 2>/dev/null; then
+  supervisor=1
+fi
+
+# supervise <task> [<argument>...]: runs the task and prints its outcome in
+# one line, 'supervisor <task> ...: <outcome>'; its output goes to
+# .agents/queue/supervisor/log. A failure is said, and changes nothing.
+supervise() {
+  local status=0 line
+
+  mkdir -p "$state/supervisor"
+  {
+    echo "== $(date -u +%Y-%m-%dT%H:%M:%SZ) supervise.sh $*"
+    (cd "$primary" && ./scripts/supervise.sh "$@") </dev/null 2>&1 || status=$?
+  } >>"$state/supervisor/log"
+  line="$(grep '^supervisor ' "$state/supervisor/log" | tail -n 1)"
+  if [[ "$status" -ne 0 ]]; then
+    echo "the supervisor's $1 task failed with status $status (log .agents/queue/supervisor/log)"
+  else
+    echo "${line:-supervisor $1: no outcome}"
+  fi
 }
 
 # lock_holder <issue>: the holder of the worktree lock of the Issue in one
@@ -869,7 +910,14 @@ for issue in "${order[@]}"; do
         done
       fi
       if [[ -z "$answered" ]]; then
-        mark "$issue" "$id" "seen: no stop of #$issue waits for an answer"
+        # A comment on a feature whose pull request is open, written after
+        # the watch began, may be a correction in free text: the supervisor
+        # proposes criteria from it on the Issue, never a decision.
+        note=""
+        if [[ "$supervisor" -eq 1 && -n "$number" && ! "$created" < "$since" ]]; then
+          note="; $(supervise criteria "$issue" "$id")"
+        fi
+        mark "$issue" "$id" "seen: no stop of #$issue waits for an answer$note"
         continue
       fi
       if start_blocked "$issue"; then
@@ -929,6 +977,13 @@ for issue in "${order[@]}"; do
   [[ -n "$pr" ]] || continue
   number="$(jq -r .number <<<"$pr")"
   head="$(jq -r '.headRefOid // ""' <<<"$pr")"
+  # The supervisor describes what changed on the screenshots of the site,
+  # when both sides have them (supervise.sh screenshots).
+  worktree="$(worktree_of "$issue")"
+  if [[ "$supervisor" -eq 1 && -n "$worktree" ]] && compgen -G "$worktree/website/reports/*.png" >/dev/null &&
+    compgen -G "$primary/website/reports/*.png" >/dev/null; then
+    supervise screenshots "$issue"
+  fi
   checks="$(cd "$primary" && gh pr checks "$number" --json name,state,link,startedAt </dev/null 2>/dev/null)" || true
   jq -e 'type == "array"' <<<"$checks" >/dev/null 2>&1 || continue
   while IFS=$'\t' read -r name check_state link started; do
@@ -1028,6 +1083,15 @@ for issue in "${order[@]}"; do
   elif [[ "$running" -ge "$max_parallel" ]]; then
     reason[$issue]="ready; $running of $max_parallel steps are running (--max-parallel)"
   else
+    # The supervisor reads the acceptance criteria first; a note on
+    # conflicting ones is for the owner, and the run starts either way.
+    if [[ "$supervisor" -eq 1 ]]; then
+      note="$(supervise conflicts "$issue")"
+      echo "#$issue: $note"
+      if [[ "$note" == *": posted "* && "$note" != *"(judged before"* ]]; then
+        add_decision "$issue" "read the supervisor's note on acceptance criteria that may conflict: ${note#*: posted }"
+      fi
+    fi
     # With the review rounds that the owner added (start_kind).
     start_kind "$issue" run
     phase[$issue]="running"
@@ -1044,6 +1108,9 @@ overview="$(for issue in "${order[@]}"; do
 done | jq -sc .)"
 printf '%s\n' "$overview" >"$state/overview.json.tmp" && mv "$state/overview.json.tmp" "$state/overview.json" ||
   fail "the overview could not be kept in $state/overview.json."
+
+# The overview in plain words, which status.sh shows while it is current.
+[[ "$supervisor" -eq 0 ]] || supervise status
 
 [[ "$stopped" -eq 0 ]] || echo "The queue is stopped: nothing new starts until ./scripts/queue.sh resume."
 jq -r '.[] | "#\(.issue)  \(.phase): \(.reason)" + (if .decision != "" then "\n  owner decision: \(.decision)" else "" end)' <<<"$overview"

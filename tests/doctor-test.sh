@@ -183,6 +183,29 @@ expect_failure "$bin_no_codex" "codex CLI is not installed"
 grep -Fq "It is configured for: implementer" "$tmp/out.log" ||
   fail "the missing codex CLI does not name the role that needs it: $(cat "$tmp/out.log")"
 
+# The supervisor (Issue 366) is optional: without its line doctor.sh says
+# that queue.sh calls no language model; with it, its files must exist, it is
+# no writing role, and its provider differs from the implementer's.
+bin="$(make_bin all git gh jq codex claude)"
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a configuration without a supervisor was reported as a failure"; }
+grep -Eq "^OK +the supervisor role is not configured: queue.sh calls no language model" "$tmp/out.log" ||
+  fail "the absent supervisor is not reported: $(cat "$tmp/out.log")"
+printf 'implementer: codex model-a\nreviewer: claude model-b\nsupervisor: claude model-s\n' >"$config"
+expect_failure "$bin" "the supervisor role is configured, but its files are missing: .agents/prompts/supervisor.md"
+mkdir -p "$fixture/.agents/prompts" "$fixture/.agents/schemas"
+cp "$source_root/.agents/prompts/supervisor.md" "$fixture/.agents/prompts/"
+cp "$source_root"/.agents/schemas/supervisor-*.schema.json "$fixture/.agents/schemas/"
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a configured supervisor was reported as a failure"; }
+grep -Eq "^OK +the supervisor role is configured \(claude model-s\), read-only" "$tmp/out.log" ||
+  fail "the configured supervisor is not reported: $(cat "$tmp/out.log")"
+if grep -Eq '^WARNING +roles .supervisor.' "$tmp/out.log"; then fail "a supervisor of another provider was warned about"; fi
+printf 'implementer: codex model-a\nreviewer: claude model-b\nsupervisor: codex model-s\n' >"$config"
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a supervisor of the implementer's provider was reported as a failure"; }
+grep -Eq "^WARNING +roles 'supervisor' and 'implementer' use the same agent \(codex\)" "$tmp/out.log" ||
+  fail "a supervisor of the implementer's provider is not warned about: $(cat "$tmp/out.log")"
+printf 'implementer: codex model-a\nreviewer: claude model-b\n' >"$config"
+rm -rf "$fixture/.agents/prompts" "$fixture/.agents/schemas"
+
 # Git without a commit identity fails, with both commands to set one.
 MOCK_GIT_NO_IDENTITY=1 expect_failure "$bin" "git has no commit identity"
 grep -Fq 'git config --global user.name' "$tmp/out.log" && grep -Fq 'git config --global user.email' "$tmp/out.log" ||

@@ -15,7 +15,9 @@ set -euo pipefail
 # passes and after a pass that stopped once it had started the comment's
 # step; a fix or run that used its rounds is an owner decision in
 # status.sh; a cancelled CI check is re-run once, and a second cancellation
-# is an owner decision.
+# is an owner decision. With the role 'supervisor', the queue calls
+# supervise.sh for its judgement tasks, and its answers change no rule of
+# the queue.
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
@@ -597,5 +599,64 @@ jq -n '[{name: "group-other", state: "CANCELLED", link: "https://github.com/o/r/
 queue run >/dev/null
 [[ "$(sed -n 4p "$tmp/gh/reruns")" == "7 --failed" ]] || fail "a job without a databaseId was not re-run by its run ID: $(cat "$tmp/gh/reruns")"
 [[ "$(overview 2)" != *"gh could not re-run it"* ]] || fail "a re-run was refused: $(overview 2)"
+echo '[]' >"$tmp/gh/checks-20.json"
+
+# ------------------------------------------------------------ the supervisor
+
+# Without the role 'supervisor' the queue calls no supervisor (every pass
+# above). With it (Issue 366), the queue calls supervise.sh, here a fake
+# that writes what it was asked: 'criteria' for a comment of the owner in
+# free text on a feature with an open pull request, 'conflicts' before a run
+# starts, 'screenshots' for a published pull request with screenshots on
+# both sides, and 'status' at the end of the pass. What the supervisor
+# answers changes no rule of the queue: the run starts either way.
+cat >"$repo/scripts/supervise.sh" <<'SUPERVISE'
+#!/usr/bin/env bash
+echo "supervise $*" >>"$FAKE_DIR/events"
+if [[ "$1" == conflicts && -e "$FAKE_DIR/conflict-$2" ]]; then
+  echo "supervisor conflicts #$2: posted 1 possible conflicts on #$2: https://github.com/o/r/issues/$2#issuecomment-1"
+else
+  echo "supervisor $1${2:+ #$2}: nothing posted"
+fi
+SUPERVISE
+chmod +x "$repo/scripts/supervise.sh"
+printf 'supervisor: codex model-s\n' >"$repo/.agents/agents.conf"
+queue run --no-supervisor >/dev/null
+[[ "$(events '^supervise')" -eq 0 ]] || fail "--no-supervisor called the supervisor: $(cat "$fake/events")"
+queue run >/dev/null
+[[ "$(events '^supervise status$')" -eq 1 ]] || fail "the pass did not call the status task once at its end: $(cat "$fake/events")"
+# A comment in free text on the open pull request of #2; another written
+# before the watch, and a stranger's, are not judged.
+jq --argjson a "$(comment 310 project-owner OWNER 2099-01-10T00:00:00Z "The header should be smaller.")" \
+  --argjson b "$(comment 311 project-owner OWNER 2000-01-10T00:00:00Z "An old remark.")" \
+  --argjson c "$(comment 312 stranger NONE 2099-01-10T00:00:01Z "Make it pink.")" '. + [$a, $b, $c]' \
+  "$tmp/gh/comments-20.json" >"$tmp/c" && mv "$tmp/c" "$tmp/gh/comments-20.json"
+queue run >/dev/null
+[[ "$(events '^supervise criteria 2 310$')" -eq 1 && "$(events '^supervise criteria')" -eq 1 ]] ||
+  fail "the owner's comment in free text was not given to the supervisor once, or another was: $(cat "$fake/events")"
+grep -q "^seen: no stop of #2 waits for an answer; supervisor criteria #2: nothing posted" "$repo/.agents/queue/2/comment-310" ||
+  fail "the supervisor's outcome is not kept with the comment: $(cat "$repo/.agents/queue/2/comment-310")"
+queue run >/dev/null
+[[ "$(events '^supervise criteria')" -eq 1 ]] || fail "a comment was given to the supervisor twice"
+# A new Issue: the supervisor reads its criteria before its run, and a note
+# on conflicts is an owner decision of the pass, while the run starts.
+echo 5 >>"$repo/.agents/queue.conf"
+: >"$fake/conflict-5"
+queue run >/dev/null
+finished 5 run
+[[ "$(grep -n -e '^supervise conflicts 5$' -e '^run 5' "$fake/events" | cut -d: -f2 | paste -sd ' ' -)" == "supervise conflicts 5 run 5" ]] ||
+  fail "the supervisor did not read the criteria of #5 before its run, or the run did not start: $(cat "$fake/events")"
+grep -q "read the supervisor's note on acceptance criteria that may conflict: 1 possible conflicts on #5" <<<"$(overview 5)" ||
+  fail "the note on conflicts is no owner decision: $(overview 5)"
+# Screenshots on both sides of the published #2.
+mkdir -p "$tmp/wt-2/website/reports" "$repo/website/reports"
+printf 'a' >"$tmp/wt-2/website/reports/home.png"
+printf 'b' >"$repo/website/reports/home.png"
+queue run >/dev/null
+[[ "$(events '^supervise screenshots 2$')" -eq 1 ]] || fail "the screenshots of #2 were not given to the supervisor: $(cat "$fake/events")"
+# The supervisor that fails changes nothing of the pass.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$repo/scripts/supervise.sh"
+queue run >/dev/null || fail "a failing supervisor failed the pass"
+grep -q "the supervisor's status task failed with status 1" <<<"$(queue run)" || fail "the failure of the supervisor is not said"
 
 echo "queue watch test passed"
