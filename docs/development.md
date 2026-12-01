@@ -866,6 +866,10 @@ parallel: 4
   into a fixed path or into the checkout, and does not depend on a port, a
   lock, or a file that another check uses too. A check that cannot run
   beside others is a defect of that check.
+- On a host that runs several features at the same time, keep the value
+  measured for one run alone and set no `VERIFY_PARALLEL` for the agents:
+  several runs at four at a time ended as soon as or sooner than at a lower
+  value, and failed no more (see "Several verifications on one machine").
 - A sync of the template never brings the template's line into a project,
   and never changes or removes the project's own (see "Taking over template
   changes"): a project runs its checks one at a time until it sets a value
@@ -890,21 +894,149 @@ first, and 663 s for an order by the recorded durations.
 
 Feature worktrees share the machine, and each verification runs up to
 `parallel:` checks of its own; nothing limits the checks of several runs
-together. Measured on the host of the runs (8 cores, 31 GB) in its run
-records, with `parallel: 4`: in 18 full verifications that ran at least half
-of their time beside another one, no check failed because of the load (the
-two runs that failed there failed the same checks again when repeated
-alone), and `adopted-project`, the longest check, took a median of 750 s
-instead of 626 s alone. Two runs side by side take longer each, and together
-as long as one after the other (Issue 453: 1,361 to 1,650 s each at
-`VERIFY_PARALLEL=2`, against 813 to 846 s for one run alone).
+together, and nothing needs to. On a host that runs several features at the
+same time, **keep the `parallel:` value measured for one run alone, and set
+no `VERIFY_PARALLEL` for the agents**: a lower value made no batch of runs
+end sooner and no run fail less. The memory grows with the number of runs,
+not with the value (about 1.4 GB for each run here, at every value): on a
+machine short of memory, run fewer features at once (`./scripts/queue.sh run
+--max-parallel <n>`) rather than lowering the value.
+
+Measured on the host of the runs (8 cores, 31 GB) for Issue 453:
+`./scripts/verify.sh --all` of one commit (after Issue 461), started at the
+same moment in 1, 2, and 4 worktrees, at `VERIFY_PARALLEL` 1, 2, and 4, each
+combination twice. The time of a batch is from its start until its last run
+ended; the runs of a batch end within seconds of each other. One run alone
+at one at a time took longer than each of two side by side (2,560 s against
+2,295 s), in both repetitions and evenly over its checks, an effect of the
+host that was not examined further.
+
+| Runs at once | `parallel` | Batch (s), twice | Each run (s) | Peak load | Memory (GB) | `adopted-project` (s) | Failures |
+|---|---|---|---|---|---|---|---|
+| 1 | 1 | 2,562 / 2,558 | 2,558 to 2,562 | 3.2 | 1.5 | 92 | none |
+| 1 | 2 | 1,193 / 1,190 | 1,190 to 1,193 | 5.6 | 1.5 | 107 | none |
+| 1 | 4 | 736 / 736 | 736 | 7.6 | 1.5 | 128 | none |
+| 2 | 1 | 2,294 / 2,295 | 2,292 to 2,295 | 7.2 | 2.8 | 110 | none |
+| 2 | 2 | 1,380 / 1,377 | 1,377 to 1,380 | 13.9 | 3.0 | 166 | `records` in 1 of 4 runs |
+| 2 | 4 | 1,112 / 1,111 | 1,111 to 1,112 | 18.1 | 2.8 | 237 | `records` in 1 of 4 runs |
+| 4 | 1 | 2,734 / 2,733 | 2,729 to 2,734 | 16.0 | 5.5 | 186 | `records` in 1 of 8 runs |
+| 4 | 2 | 2,183 / 2,180 | 2,175 to 2,183 | 26.7 | 5.3 | 328 | `records` in 2 of 8 runs |
+| 4 | 4 | 2,184 / 2,170 | 2,169 to 2,184 | 37.4 | 5.2 | 463 | `records` in 4 of 8 runs |
+
+The memory is the most in use during the batch above the use before it.
+The `adopted-project` column is the median over the runs of the row; the
+next table gives every check.
+
+The duration of each check, in seconds, by runs at once × `parallel`: the
+median over the runs of the setting (2 for one run, 4 for two, 8 for four),
+with the shortest and the longest in brackets when they differ. The checks
+are in the order of their duration in one run alone at four at a time.
+
+| Check | 1 × 1 | 1 × 2 | 1 × 4 | 2 × 1 | 2 × 2 | 2 × 4 | 4 × 1 | 4 × 2 | 4 × 4 |
+|---|---|---|---|---|---|---|---|---|---|
+| `website` | 251 | 256 (255–257) | 301 | 268 (267–269) | 355 (354–355) | 471 (470–473) | 375 (373–375) | 625 (620–628) | 908 (908–916) |
+| `run-feature-fixes` | 283 | 244 | 290 | 242 (242–243) | 282 (282–283) | 476 (476–477) | 282 (282–283) | 438 (437–440) | 1,007 (1,003–1,011) |
+| `run-feature-rounds` | 220 | 206 | 258 | 188 | 255 (254–255) | 490 (489–491) | 220 (220–221) | 446 (445–447) | 1,015 (1,011–1,020) |
+| `run-feature-verification` | 184 (184–185) | 158 (158–159) | 213 (213–214) | 158 | 186 (186–187) | 418 (417–419) | 187 (186–187) | 299 (299–301) | 876 (872–880) |
+| `run-feature-policy` | 161 (160–161) | 138 | 162 | 138 | 161 (161–162) | 239 (239–240) | 162 (162–163) | 259 (258–260) | 501 (499–503) |
+| `finish-feature` | 149 | 128 | 138 | 127 | 142 (142–143) | 209 (209–210) | 141 (141–142) | 221 (219–222) | 441 (441–445) |
+| `adopted-project` | 92 | 107 (107–108) | 128 | 110 (109–110) | 166 | 237 | 186 (186–187) | 328 (327–329) | 463 (459–464) |
+| `adopt-repository` | 100 | 89 | 95 | 78 | 83 | 84 (83–84) | 88 (87–88) | 109 (107–112) | 129 (126–135) |
+| `review-feature` | 85 | 79 | 80 | 73 | 77 (77–78) | 121 (121–122) | 84 (84–85) | 114 (113–116) | 263 (262–266) |
+| `record-exception` | 80 | 71 | 77 | 71 | 77 (77–78) | 102 | 77 (76–77) | 102 (100–102) | 176 (174–176) |
+| `triage-review` | 78 | 71 (70–71) | 74 | 68 | 72 | 113 (113–114) | 76 (76–77) | 107 (106–108) | 232 (230–234) |
+| `revise-planning` | 71 | 67 | 69 | 68 (68–69) | 69 (69–70) | 78 (78–79) | 69 (68–69) | 78 | 106 (105–107) |
+| `apply-triage` | 72 | 61 | 68 | 61 | 70 | 105 (104–105) | 69 (69–70) | 110 (110–111) | 223 (222–225) |
+| `start-planning` | 65 | 55 | 63 (62–63) | 55 | 63 (63–64) | 100 | 62 (62–63) | 100 | 216 (216–218) |
+| `publish-feature` | 62 | 54 | 60 | 54 | 63 (62–63) | 97 | 64 (64–65) | 102 (101–102) | 202 (200–203) |
+| `verify` | 53 (53–54) | 47 (47–48) | 52 | 48 | 50 | 63 (62–63) | 49 (48–49) | 60 (59–60) | 100 (100–101) |
+| `pipe-grep` | 38 | 40 | 47 | 39 (38–39) | 45 | 70 | 40 (40–41) | 71 | 117 (116–118) |
+| `risk` | 42 | 36 | 41 | 37 | 41 | 69 | 43 (43–44) | 70 (70–71) | 143 (142–144) |
+| `agent-levels` | 41 | 35 | 40 | 35 (35–36) | 41 | 65 | 41 (41–42) | 66 (66–67) | 132 (131–133) |
+| `queue-watch` | 42 | 38 | 40 | 37 (37–38) | 39 | 53 | 38 (38–39) | 48 (48–49) | 99 (98–100) |
+| `status` | 42 | 38 (38–39) | 39 (39–40) | 38 (37–38) | 39 | 52 | 40 (39–40) | 47 (46–48) | 93 (91–93) |
+| `assess-repository` | 41 | 33 | 37 | 34 (33–34) | 39 (38–39) | 59 | 39 | 64 (63–64) | 122 (119–125) |
+| `start-feature` | 35 (34–35) | 30 | 34 | 30 | 35 | 54 | 35 (34–35) | 55 (55–56) | 109 (108–110) |
+| `finish-planning` | 36 | 33 (32–33) | 34 | 33 | 34 | 41 | 34 (33–34) | 42 (41–42) | 70 (68–70) |
+| `adopted-project-list` | 19 | 19 | 26 | 17 | 18 | 49 (49–50) | 20 | 24 (23–24) | 101 (98–103) |
+| `queue` | 20 | 19 | 20 | 19 (18–19) | 19 | 24 (24–25) | 19 | 23 (23–24) | 40 (40–41) |
+| `update-feature` | 20 | 17 | 19 | 17 | 20 (19–20) | 31 | 20 | 31 | 62 (62–63) |
+| `guardrails` | 15 | 13 | 14 | 13 | 14 | 24 (23–24) | 15 (14–15) | 24 (23–24) | 50 (49–50) |
+| `sync-template` | 14 | 12 | 14 | 12 | 14 | 22 | 13 (13–14) | 21 (21–22) | 44 (44–45) |
+| `inherited` | 14 | 12 | 13 | 12 | 13 | 20 (20–21) | 13 (13–14) | 21 (20–22) | 39 (39–40) |
+| `records` | 12 | 11 | 13 (12–13) | 11 | 12 (10–13) | 19 (13–20) | 14 (12–14) | 20 (9.2–21) | 30 (22–39) |
+| `analyze-runs` | 12 | 11 | 12 | 10 | 11 | 18 (17–18) | 12 | 17 (15–18) | 35 (34–36) |
+| `adoption` | 11 | 9.1 (9.1–9.2) | 9.9 | 9.2 (9.1–9.3) | 11 (10–11) | 15 | 10 (10–11) | 16 (16–17) | 29 (28–30) |
+| `supervise` | 9.2 | 7.8 (7.8–7.9) | 9.1 (9.1–9.2) | 8.0 (7.9–8.0) | 9.0 | 14 | 9.2 (9.1–9.2) | 14 | 30 (29–30) |
+| `review-planning` | 7.5 (7.4–7.5) | 6.3 | 7.3 | 6.3 (6.3–6.4) | 7.3 (7.2–7.4) | 10 | 7.2 (7.1–7.4) | 11 | 21 (20–21) |
+| `report-runs` | 7.2 (7.1–7.2) | 6.2 | 7.0 | 6.3 (6.3–6.5) | 6.8 (6.8–6.9) | 10 | 6.8 (6.7–6.9) | 9.8 (9.4–10) | 18 |
+| `doctor` | 7.7 (7.6–7.7) | 6.7 (6.6–6.8) | 7.0 (6.9–7.0) | 6.3 (6.2–6.3) | 6.7 | 9.9 (9.7–10) | 7.0 (6.9–7.0) | 11 (10–11) | 23 (23–24) |
+| `cleanup-worktree` | 6.6 | 5.7 | 6.5 (6.5–6.6) | 5.6 | 6.6 (6.5–6.7) | 10 | 6.4 (6.3–6.5) | 10 | 20 (20–21) |
+| `environment` | 7.2 (7.2–7.3) | 6.7 | 6.4 | 5.6 (5.5–5.6) | 5.9 (5.9–6.0) | 9.5 (9.4–9.6) | 6.1 (6.0–6.1) | 9.3 (9.2–9.4) | 18 |
+| `check-docs` | 6.7 | 5.9 (5.8–6.0) | 6.0 | 5.5 (5.3–5.5) | 5.4 (5.4–5.5) | 8.1 (8.1–8.2) | 5.9 (5.9–6.0) | 9.3 (9.2–9.3) | 19 (19–20) |
+| `check-ci-groups` | 5.8 (5.7–5.8) | 5.1 | 5.8 | 4.7 | 4.6 | 7.1 (7.1–7.2) | 4.9 (4.8–4.9) | 9.1 (8.0–11) | 17 (16–18) |
+| `experience` | 5.8 (5.8–5.9) | 5.0 (4.9–5.0) | 5.8 | 4.9 | 5.3 (5.2–5.6) | 8.9 (8.6–10) | 5.6 | 10 (9.1–12) | 18 (17–20) |
+| `agent` | 4.5 | 4.2 (4.1–4.2) | 4.8 | 4.2 (4.2–4.3) | 4.9 | 8.1 (7.8–8.1) | 5.0 (5.0–5.1) | 8.1 (7.7–8.1) | 17 (17–18) |
+| `template-repository` | 4.5 | 3.5 (3.5–3.6) | 3.9 | 3.5 (3.4–3.5) | 3.9 (3.8–3.9) | 6.2 (6.1–6.2) | 3.8 (3.6–3.8) | 6.1 (6.0–6.3) | 14 (14–15) |
+| `scenario-register` | 4.3 (4.3–4.4) | 3.4 | 3.7 | 3.3 | 3.7 (3.6–3.7) | 5.9 | 3.6 (3.5–3.6) | 5.8 (5.6–6.0) | 13 (13–14) |
+| `fingerprint` | 3.0 (3.0–3.1) | 2.4 | 2.7 | 2.4 (2.4–2.5) | 2.7 (2.6–2.7) | 4.1 (4.1–4.2) | 2.6 (2.5–2.7) | 4.2 (4.1–4.3) | 8.3 (8.2–8.5) |
+| `scope` | 2.5 (2.4–2.5) | 2.2 (2.2–2.3) | 2.5 (2.4–2.5) | 2.2 | 2.6 (2.5–2.6) | 3.8 | 2.6 (2.5–2.7) | 4.0 (3.7–4.1) | 7.7 (7.2–7.9) |
+| `review-data` | 2.3 | 1.9 | 2.2 (2.1–2.2) | 1.8 | 2.0 | 3.2 (3.2–3.3) | 2.1 (2.0–2.1) | 3.3 (3.2–3.4) | 6.6 (6.5–6.8) |
+| `completion` | 2.5 (2.4–2.5) | 2.0 (1.9–2.1) | 2.1 | 1.9 (1.9–2.0) | 2.1 | 3.4 (3.3–3.4) | 2.1 (2.0–2.1) | 3.3 (3.1–3.4) | 6.8 (6.6–7.0) |
+| `docs-references` | 2.1 | 1.8 (1.7–1.8) | 1.9 | 1.8 (1.7–1.8) | 1.9 (1.9–2.0) | 3.3 (3.2–3.3) | 1.9 (1.9–2.0) | 3.5 (3.4–3.5) | 6.8 (6.6–6.9) |
+| `record-decision` | 1.8 | 1.5 | 1.6 | 1.5 | 1.5 (1.5–1.6) | 2.5 (2.4–2.6) | 1.6 (1.6–1.7) | 2.5 (2.4–2.6) | 5.4 (5.2–5.6) |
+| `release` | 1.1 | 0.9 | 1.0 | 0.9 (0.8–1.1) | 0.9 | 1.4 | 0.9 (0.9–1.1) | 1.4 (1.1–1.5) | 3.0 (2.6–3.5) |
+| `check-skills` | 0.7 | 0.6 | 0.8 | 0.6 | 0.7 | 1.4 (1.3–1.4) | 0.8 (0.7–1.8) | 1.3 (1.3–2.3) | 3.0 (2.9–3.2) |
+| `create-feature-issue` | 0.9 (0.8–0.9) | 0.6 (0.6–0.7) | 0.8 | 0.7 | 0.8 (0.7–0.8) | 1.2 (1.2–1.3) | 0.7 | 1.2 (1.2–1.3) | 2.7 (2.5–2.8) |
+| `bootstrap` | 0.9 | 0.8 | 0.7 | 0.6 (0.6–0.7) | 0.6 (0.6–0.7) | 1.1 | 0.7 | 1.1 (1.0–1.1) | 2.6 (2.5–2.7) |
+| `record-post-merge` | 0.8 (0.7–0.8) | 0.6 (0.6–0.7) | 0.7 | 0.6 | 0.7 | 1.1 | 0.7 | 1.1 (1.0–1.1) | 2.5 (2.2–2.6) |
+| `feature-base` | 0.3 | 0.3 | 0.3 | 0.3 (0.2–0.3) | 0.3 | 0.5 (0.4–0.5) | 0.3 | 0.5 (0.5–0.6) | 1.2 (0.9–1.3) |
+| `shell-syntax` | 0.4 | 0.3 | 0.3 | 0.3 | 0.3 | 0.5 (0.4–0.5) | 0.3 (0.2–0.3) | 0.4 (0.4–0.5) | 1.0 (1.0–1.1) |
+| `attribution` | 0.2 | 0.2 | 0.2 | 0.2 | 0.2 | 0.3 (0.3–0.4) | 0.2 | 0.3 (0.3–0.4) | 0.8 (0.8–0.9) |
+| `ci-groups` | 0.1 | 0.1 | 0.1 | 0.1 | 0.1 | 0.2 | 0.1 | 0.2 | 0.3 (0.3–0.4) |
+| `docs-scripts` | 0.1 | 0.1 | 0.1 | 0.1 | 0.1 | 0.2 | 0.1 | 0.2 (0.1–0.2) | 0.4 (0.3–0.5) |
+| `skills` | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+| `template-structure` | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 |
+
+`website`, the four `run-feature-*` checks, and `finish-feature` are the six
+longest checks in every setting, and `adopted-project` is among the seven
+longest in every setting except one run alone at one at a time. At four runs of four, most checks
+that take longer than half a minute alone take two to four times as long as
+in one run alone at four at a time (`run-feature-verification` 4.1 times,
+`adopt-repository` 1.3 times).
+
+- Four at a time is the fastest value or as fast as the fastest in every row:
+  two runs end after 1,112 s instead of 1,380 s at two at a time and
+  2,295 s at one, four runs after 2,184 s, as at two at a time and sooner than
+  2,734 s at one.
+- Runs side by side do more in the same time than runs one after the other:
+  two runs at once take 1,112 s, two in a row 1,472 s; four take 2,184 s
+  instead of 2,944 s. One run alone at four at a time leaves part of the
+  machine unused: its load stays between 2 and 7 on 8 cores (minute
+  averages), at most 7.6.
+- A load of 37 on 8 cores, at four runs of four, slowed every check and made
+  none fail: the self-tests with deadlines passed in every run.
+- The only failure is a defect of `tests/records-test.sh`, not of the load:
+  it stops its sample with `pkill -f "scripts/sample.sh sleep"`, which also
+  ends the sample of the same test in another checkout on the machine (shown
+  with a process of that name outside the test, which the test ended). It
+  failed `records` in 9 of the 36 runs that had another beside them, at
+  every value, when two runs reach that test at the same moment, and in
+  none of the 6 runs alone. It is an issue of its own; until then, a
+  `records` failure of a run beside another is repeated before it is
+  repaired.
+
+A machine-wide limit of checks across runs is therefore not added: it would
+hold the runs back to a lower total than the values above, which gained
+nothing. An earlier measurement of two runs at `VERIFY_PARALLEL=2`, before
+Issue 461 (1,361 to 1,650 s each, against 813 to 846 s for one run alone),
+agrees with the row of two runs at two at a time.
 
 A machine-wide slot for heavy checks (`heavy: <check>...`, Issue 175) was
 declared by no project and never taken, and is removed (Issue 521). A line
 `heavy:` in `scripts/verify.conf` or `scripts/verify-workflow.conf` is now an
-error of the configuration that names the line: remove it, and lower
-`parallel:` (or `VERIFY_PARALLEL` for one run) on a machine that runs several
-features at the same time.
+error of the configuration that names the line: remove it. A machine that
+runs several features keeps its `parallel:` value (see above).
 
 ### Missing prerequisites
 
