@@ -5424,8 +5424,16 @@ passed (every check run on GitHub completed as success, neutral, or skipped),
 and the version is higher than the last release. It then pushes the
 annotated tag `v0.2.0` and creates the GitHub Release with the notes that
 GitHub generates from the pull requests since the previous release, plus an
-empty section "Action needed in projects": fill it in with
-`gh release edit v0.2.0`, or delete it when a project needs to do nothing.
+empty section "Action needed in projects": fill it in, or delete it when a
+project needs to do nothing. Edit the notes on the edit page of the release
+(the button "Edit" of the release on GitHub,
+`https://github.com/<owner>/<repo>/releases/edit/v0.2.0`, which the script
+prints), or in a terminal through a file outside the checkout (a file in it
+leaves `main` dirty, and the next release refuses):
+`gh release view v0.2.0 --json body -q .body > "${TMPDIR:-/tmp}/notes-v0.2.0.md"`,
+edit that file, then
+`gh release edit v0.2.0 --notes-file "${TMPDIR:-/tmp}/notes-v0.2.0.md"`.
+`gh release edit v0.2.0` alone opens no editor and changes nothing.
 It pushes nothing but the tag. When the GitHub Release cannot be created,
 the script deletes the tag again on origin and locally, so no release was
 made and the same command can be run again; when the tag cannot be deleted

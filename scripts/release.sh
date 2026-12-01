@@ -134,6 +134,20 @@ if ! gh release create "$version" --verify-tag --title "Agent Codeyard $version"
 fi
 
 echo "Released Agent Codeyard $version (${commit:0:7})${last:+, after $last}."
-echo "Release: $(tail -n 1 "$work/release")"
+release_url="$(tail -n 1 "$work/release")"
+echo "Release: $release_url"
+# gh release edit has no editor: without --notes or --notes-file it changes
+# nothing (Issue 553). The notes are edited on the release's edit page, or
+# in a file outside the checkout, which a file in it would make dirty.
 echo "Fill in 'Action needed in projects' in its notes, or delete the section:"
-echo "  gh release edit $version"
+if [[ "$release_url" == */releases/tag/"$version" ]]; then
+  echo "  on GitHub: ${release_url%/releases/tag/*}/releases/edit/$version"
+else
+  echo "  on GitHub: the button 'Edit' of the release"
+fi
+echo "  or in a terminal, with the file outside the checkout (a file in it leaves main dirty and the next release refuses):"
+# shellcheck disable=SC2016 # printed for the owner to run, not expanded here
+notes_file='"${TMPDIR:-/tmp}/notes-'"$version"'.md"'
+echo "    gh release view $version --json body -q .body > $notes_file"
+echo "    then edit that file, and:"
+echo "    gh release edit $version --notes-file $notes_file"
