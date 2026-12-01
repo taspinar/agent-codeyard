@@ -46,11 +46,15 @@ case "\$1 \$2" in
     ;;
   "release create")
     [[ -z "\${MOCK_RELEASE_FAIL:-}" ]] || { echo "HTTP 422: release creation failed" >&2; exit 1; }
+    tag="\$3"
     while [[ \$# -gt 0 ]]; do
       if [[ "\$1" == "--notes-file" ]]; then cp "\$2" "$tmp/notes"; fi
       shift
     done
-    echo "https://github.com/owner/codeyard/releases/tag/v-fake"
+    echo "https://github.com/owner/codeyard/releases/tag/\$tag"
+    ;;
+  "release view")
+    printf '## What'"'"'s Changed\n\n## Action needed in projects\n'
     ;;
   *) echo "unexpected gh call: \$*" >&2; exit 97 ;;
 esac
@@ -139,6 +143,19 @@ grep -Eq '^release create v0.1.0 --verify-tag --title Agent Codeyard v0.1.0 --no
 grep -Fqx "* A change by @someone in #1" "$tmp/notes" && grep -Fqx "## Action needed in projects" "$tmp/notes" ||
   fail "the release notes lack the generated part or the section for the projects: $(cat "$tmp/notes")"
 grep -Fq "Released Agent Codeyard v0.1.0" "$tmp/out" || fail "the release was not reported: $(cat "$tmp/out")"
+# The step to fill in the notes works (Issue 553): the edit page of the
+# release, or gh release view / edit --notes-file with a file outside the
+# checkout; never 'gh release edit' alone, which changes nothing.
+grep -Fqx "  on GitHub: https://github.com/owner/codeyard/releases/edit/v0.1.0" "$tmp/out" ||
+  fail "the edit page of the release is not printed: $(cat "$tmp/out")"
+grep -Fqx '    gh release view v0.1.0 --json body -q .body > "${TMPDIR:-/tmp}/notes-v0.1.0.md"' "$tmp/out" &&
+  grep -Fqx '    gh release edit v0.1.0 --notes-file "${TMPDIR:-/tmp}/notes-v0.1.0.md"' "$tmp/out" ||
+  fail "the terminal commands to edit the notes are not printed: $(cat "$tmp/out")"
+! grep -Eq 'gh release edit v0\.1\.0 *$' "$tmp/out" || fail "release.sh still prints 'gh release edit' alone: $(cat "$tmp/out")"
+# The printed commands work: the file lies outside the checkout.
+notes_cmd="$(sed -n 's/^    \(gh release view .*\)$/\1/p' "$tmp/out")"
+(cd "$repo" && TMPDIR="$tmp" PATH="$bin:$ISOLATED_PATH" bash -c "$notes_cmd") || fail "the printed gh release view command failed"
+[[ -f "$tmp/notes-v0.1.0.md" && -z "$(git -C "$repo" status --porcelain)" ]] || fail "the printed command did not write the notes outside the checkout"
 
 # A version not higher than the last release; then the next one, whose notes
 # start after it.
