@@ -4903,6 +4903,55 @@ copy of the policy from before the profiles that writes out every
 requirement line keeps those lines under any profile: remove the lines that
 the profile should supply.
 
+### A skeleton feature
+
+`profile: light` makes `low` and `medium` features cheaper, never `high`
+ones. In a new project the features tend to touch the `high` class again
+and again: each one adds its toolchain to the project's CI setup
+(`.github/actions/project-setup/`, "The project's CI setup") and its checks
+to `scripts/verify.conf`. Every feature is then `high`, needs your approval
+at the merge for the protected paths, and gets the full workflow under any
+profile. Light pays off only when the later features stay off those paths.
+
+A skeleton feature gets them there. When the roadmap has more than one
+feature, the project planner (`.agents/prompts/project-planner.md`) makes
+the first one a skeleton feature that makes every high-risk change the
+roadmap foreseeably needs, in one go: the CI setup with every toolchain,
+every check group in `scripts/verify.conf`, and, as the first feature, the
+whole replacement of the template text: `README.md`, the template section
+of `CONTRIBUTING.md`, `.github/CODEOWNERS`, and any other placeholder, with
+the acceptance criterion that none remains. Besides that, it holds tooling
+and check groups only, no application code, and it decides nothing that
+belongs to a later feature's design. When there is no skeleton feature, the roadmap says why.
+For a small project the planner also suggests `profile: light`, with its
+reason, as a line the skeleton feature writes into the policy override
+("The project's policy override"); you decide by approving the planning and
+the skeleton feature's merge (`docs/repository-setup.md`, "Workflow
+profile").
+
+A check for a directory that a later feature creates is guarded, the way
+the template's `website` check runs only where `website/.codeyard-site`
+exists:
+
+```text
+frontend-tests: test ! -d frontend || (cd frontend && npm ci && npm test)
+```
+
+Until `frontend/` exists, `test ! -d frontend` succeeds and the check passes
+without running anything. In the feature that creates `frontend/`, the same
+line runs `npm ci && npm test`, and a failing test fails
+`./scripts/verify.sh`, with no change to `verify.conf`. A guarded check that
+never starts running would pass while testing nothing, so that feature
+names it as an acceptance criterion, for example: "The check
+`frontend-tests` runs the tests in `frontend/`: a failing test there fails
+`./scripts/verify.sh`."
+
+The skeleton feature is then the only `high` feature. The later features
+are `medium`, or `low` for documentation, and get what `light` gives them;
+you approve the protected paths once. A later feature that still needs a new
+toolchain in CI is `high` again: that is the exception, and the roadmap
+names it in the feature's risk.
+
 ## Run records
 
 The workflow records how long every step of a feature or a planning took and

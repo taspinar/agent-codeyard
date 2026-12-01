@@ -535,3 +535,27 @@ After the owner's merge, inspect the Documentation Actions run and open the
 published address, a nested Docs page and its assets. CI checks both the
 project path and `/`; it cannot prove DNS, the Pages account setting or the
 future deployment before they exist.
+
+## 14. Workflow profile
+
+The workflow profile decides what a `low` and a `medium` feature cost
+("Workflow profiles" in [`docs/development.md`](development.md)). The
+template ships none. For a small project, a few features and one owner,
+`profile: light` is the usual choice: documentation changes are committed
+without a review, and a `medium` feature with only minor findings gets one
+review and one triage. Prefer `standard` when the project deploys from CI.
+
+Light pays off only when the later features stay off the high-risk paths,
+which is what a skeleton feature does ("A skeleton feature" in
+[`docs/development.md`](development.md)). The project planner suggests the
+profile in the roadmap with its reason; you decide. Approving the planning
+records the roadmap with the suggestion, and the line is written by a
+feature, usually the skeleton feature, into the project's policy override:
+
+```text
+# .agents/policy-overrides/risk.conf
+profile: light
+```
+
+The override is protected, so that feature needs your approval at the merge.
+No script selects a profile for you.
