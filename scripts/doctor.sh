@@ -149,6 +149,7 @@ fi
 # any line, also of a role that is not started, makes it invalid.
 codex_roles=""
 claude_roles=""
+opencode_roles=""
 # configured_provider <role> [level]: the provider the role resolves to for
 # a feature of the level, by the line of the level or the plain line; nothing
 # when neither exists.
@@ -169,12 +170,14 @@ if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
       case "$AGENT_CONFIG_PROVIDER" in
         codex) codex_roles+=" $role" ;;
         claude) claude_roles+=" $role" ;;
+        opencode) opencode_roles+=" $role" ;;
       esac
       for level in $role_levels; do
         agent_lookup "$root" "$role" "$level"
         case "$AGENT_LEVEL_PROVIDER" in
           codex) codex_roles+=" $role@$level" ;;
           claude) claude_roles+=" $role@$level" ;;
+          opencode) opencode_roles+=" $role@$level" ;;
         esac
       done
       if [[ -n "$role_levels" && " $AGENT_FEATURE_ROLES " != *" $role "* ]]; then
@@ -282,6 +285,26 @@ for agent in codex claude; do
     warn "$agent CLI is not installed" "Install it before selecting '$agent' in a workflow script."
   fi
 done
+
+# opencode (Issue 357) is checked only for a project that configures it: its
+# version is shown, and one older than the minimum fails, as agent_validate
+# refuses to start it.
+if [[ -n "$opencode_roles" ]]; then
+  if ! have opencode; then
+    missing "opencode CLI is not installed" "It is configured for:$opencode_roles. Install opencode $AGENT_OPENCODE_MIN_VERSION or newer (https://opencode.ai) or change .agents/agents.conf."
+  else
+    opencode_version="$(agent_opencode_version)"
+    if [[ -z "$opencode_version" ]]; then
+      missing "the version of opencode could not be read ('opencode --version')" \
+        "It is configured for:$opencode_roles. Codeyard needs opencode $AGENT_OPENCODE_MIN_VERSION or newer."
+    elif ! agent_version_at_least "$opencode_version" "$AGENT_OPENCODE_MIN_VERSION"; then
+      missing "opencode $opencode_version is too old" \
+        "It is configured for:$opencode_roles. Codeyard needs opencode $AGENT_OPENCODE_MIN_VERSION or newer: run 'opencode upgrade'."
+    else
+      ok "opencode CLI $opencode_version is installed (minimum $AGENT_OPENCODE_MIN_VERSION)"
+    fi
+  fi
+fi
 
 if have git; then
   # finish-feature.sh commits as you, after the implementation, the review,

@@ -284,6 +284,29 @@ for missing in '{"type": "turn.completed"}' '{"type": "turn.completed", "usage":
   [[ "$(jq -r '.turns, .turns_without_usage, .input_tokens, .output_tokens, .partial.input_tokens, .partial.output_tokens' <<<"$usage" | tr '\n' ' ')" == "2 1 null null 100 5 " ]] ||
     fail "a turn without usage was left out of the totals: $missing: $usage"
 done
+# opencode (Issue 357): one step_finish event per step, with its tokens; the
+# steps add up, and the cache read and write tokens, which it reports apart
+# from the input, are part of the total input.
+out="$tmp/opencode.md"
+printf '%s\n' '{"type": "step_start", "part": {}}' 'not json' \
+  '{"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 2046, "output": 159, "reasoning": 1, "cache": {"read": 4, "write": 0}}}}' \
+  '{"type": "text", "part": {"text": "done"}}' \
+  '{"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 20, "output": 300, "reasoning": 2, "cache": {"read": 2000, "write": 6}}}}' >"$out.events"
+usage="$(in_repo "$repo" "records_usage opencode read-only '$out'")"
+[[ "$(jq -r '.source, .steps, .input_tokens, .output_tokens, .reasoning_tokens, .cache_read_tokens, .cache_write_tokens, .total_input' <<<"$usage" | tr '\n' ' ')" == "opencode-events 2 2066 459 3 2004 6 4076 " ]] ||
+  fail "the opencode usage was not added up as the provider reports it: $usage"
+# A step without tokens leaves the totals null and keeps the partial sums.
+printf '%s\n' '{"type": "step_finish", "part": {"tokens": {"input": 10, "output": 5, "reasoning": 0, "cache": {"read": 1, "write": 0}}}}' \
+  '{"type": "step_finish", "part": {"reason": "stop"}}' >"$out.events"
+usage="$(in_repo "$repo" "records_usage opencode read-only '$out'")"
+[[ "$(jq -r '.steps_without_usage, .input_tokens, .total_input, .partial.input_tokens, .partial.output_tokens' <<<"$usage" | tr '\n' ' ')" == "1 null null 10 5 " ]] ||
+  fail "an opencode step without tokens was left out of the totals: $usage"
+# Events without a step_finish, or none at all, record no usage.
+printf '%s\n' '{"type": "text", "part": {"text": "done"}}' >"$out.events"
+[[ "$(in_repo "$repo" "records_usage opencode read-only '$out'" | jq -c .)" == '{"source":"unavailable"}' ]] ||
+  fail "opencode events without a step_finish did not record the usage as unavailable"
+[[ "$(in_repo "$repo" "records_usage opencode read-only '$tmp/none.md'" | jq -c .)" == '{"source":"unavailable"}' ]] ||
+  fail "an opencode session without events did not record the usage as unavailable"
 [[ "$(in_repo "$repo" "records_usage claude write /nonexistent" | jq -r '.source')" == "interactive" ]] ||
   fail "a session in the human's terminal is not recorded as interactive"
 [[ "$(in_repo "$repo" "records_usage codex read-only '$tmp/none.md'" | jq -c .)" == '{"source":"unavailable"}' ]] ||

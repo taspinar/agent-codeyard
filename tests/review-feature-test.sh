@@ -186,6 +186,38 @@ if grep -Fq "Marker content is unchecked" "$repo.log.stdin"; then
   fail "previous review artifact was included in the reviewed diff"
 fi
 
+# opencode as the reviewer (Issue 357), from the line of agents.conf: a
+# read-only session whose configuration denies every tool but reading, with
+# the schema in its prompt; the answer is validated and stored as any other.
+repo="$(setup_repo opencode)"
+printf 'reviewer: opencode ollama/qwen3-coder:30b\n' >"$repo/.agents/agents.conf"
+git -C "$repo" commit -qam "Configure opencode as the reviewer"
+run_review "$repo" 7 || {
+  cat "$repo.out" >&2
+  fail "a review by opencode failed"
+}
+artifact="$repo/.agents/reviews/feature-7-marker-review-01"
+[[ "$(jq -c '[.verdict, (.findings | map(.id))]' "$artifact.json")" == '["CHANGES_REQUIRED",["MIN1","M1"]]' ]] ||
+  fail "the review by opencode was not stored: $(cat "$artifact.json")"
+grep -Fqx "AGENT=opencode" "$repo.log" || fail "the configured opencode reviewer was not started"
+grep -Fqx "ARGS=run --model ollama/qwen3-coder:30b --format json" "$repo.log" || fail "opencode did not get the configured model"
+grep -Fq "Starting opencode (ollama/qwen3-coder:30b) with read-only permissions..." "$repo.out" || fail "the opencode reviewer was not announced"
+[[ "$(jq -c '.permissions[0]' "$repo.log.config")" == '{"action":"*","resource":"*","effect":"deny"}' &&
+  "$(jq -c '[.permissions[] | select(.effect == "allow") | .action]' "$repo.log.config")" == '["read","glob","grep"]' ]] ||
+  fail "the opencode reviewer was not limited to reading: $(cat "$repo.log.config")"
+grep -Fq "Answer with one JSON object that validates against this JSON Schema" "$repo.log.stdin" || fail "the opencode reviewer was not given the schema"
+grep -Fq "The marker file must exist." "$repo.log.stdin" || fail "the Issue was not supplied to the opencode reviewer"
+grep -Fqx -- "+untracked marker" "$repo.log.stdin" || fail "the diff was not supplied to the opencode reviewer"
+# An answer that does not validate is retried once and then stores nothing,
+# with the existing message.
+repo="$(setup_repo opencode-invalid)"
+printf 'reviewer: opencode ollama/qwen3-coder:30b\n' >"$repo/.agents/agents.conf"
+git -C "$repo" commit -qam "Configure opencode as the reviewer"
+MOCK_OUTPUT="The change looks fine to me." expect_no_review "$repo" "the opencode answer is not JSON" 7
+[[ "$(grep -c '^AGENT=opencode' "$repo.log")" -eq 2 ]] || fail "an invalid opencode answer was not retried exactly once"
+grep -Fq "Error: the reviewer's result is invalid. No review was stored." "$repo.out" ||
+  fail "the invalid opencode answer did not fail with the existing message: $(cat "$repo.out")"
+
 # The implementer's record raises the level the reviewer is told, and the
 # reviewer sees why.
 repo="$(setup_repo risk-claim)"

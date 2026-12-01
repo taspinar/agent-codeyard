@@ -96,6 +96,17 @@ printf '%s\n' "\$*" >>"\${MOCK_CODEX_LOG:-/dev/null}"
 exit 0
 FAKE
         ;;
+      opencode)
+        # Answers '--version' as opencode v2.4.3 does, with
+        # MOCK_OPENCODE_VERSION; logs every call: doctor.sh starts no
+        # session ('run').
+        cat >"$bin/opencode" <<FAKE
+#!$bash_path
+printf '%s\n' "\$*" >>"\${MOCK_OPENCODE_LOG:-/dev/null}"
+[[ "\$1" == "--version" ]] && echo "opencode v\${MOCK_OPENCODE_VERSION:-2.4.3}"
+exit 0
+FAKE
+        ;;
       *)
         printf '#!%s\nexit 0\n' "$bash_path" >"$bin/$tool"
         ;;
@@ -182,6 +193,32 @@ bin_no_codex="$(make_bin no-codex git gh jq claude)"
 expect_failure "$bin_no_codex" "codex CLI is not installed"
 grep -Fq "It is configured for: implementer" "$tmp/out.log" ||
   fail "the missing codex CLI does not name the role that needs it: $(cat "$tmp/out.log")"
+
+# opencode (Issue 357) is checked only for a project that configures it: a
+# project without it hears nothing of opencode, installed or not; with it, a
+# missing or too old opencode fails, naming the roles, and an installed one
+# is shown with its version. doctor.sh starts no opencode session.
+bin="$(make_bin all git gh jq codex claude)"
+run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a project without opencode was reported as a failure"; }
+if grep -Fq "opencode" "$tmp/out.log"; then fail "a project without opencode was told about it: $(cat "$tmp/out.log")"; fi
+bin_opencode="$(make_bin with-opencode git gh jq codex claude opencode)"
+export MOCK_OPENCODE_LOG="$tmp/opencode.log"
+: >"$MOCK_OPENCODE_LOG"
+run_doctor "$bin_opencode" || { cat "$tmp/out.log" >&2; fail "a project without opencode failed with opencode installed"; }
+if grep -Fq "opencode" "$tmp/out.log"; then fail "a project without opencode was told about the installed one: $(cat "$tmp/out.log")"; fi
+printf 'implementer: claude model-a\nreviewer: opencode ollama/qwen3:8b\ntriage@high: opencode ollama/qwen3-coder:30b\n' >"$config"
+run_doctor "$bin_opencode" || { cat "$tmp/out.log" >&2; fail "a configured opencode of the minimum version was reported as a failure"; }
+grep -Eq "^OK +opencode CLI 2\.4\.3 is installed \(minimum 2\.4\.3\)" "$tmp/out.log" || fail "the installed opencode was not shown with its version: $(cat "$tmp/out.log")"
+if grep -q '^run' "$MOCK_OPENCODE_LOG"; then fail "doctor.sh started an opencode session: $(cat "$MOCK_OPENCODE_LOG")"; fi
+MOCK_OPENCODE_VERSION=2.10.1 run_doctor "$bin_opencode" || { cat "$tmp/out.log" >&2; fail "opencode 2.10.1 was reported as too old"; }
+MOCK_OPENCODE_VERSION=2.4.2 expect_failure "$bin_opencode" "opencode 2\.4\.2 is too old"
+grep -Fq "It is configured for: reviewer triage@high. Codeyard needs opencode 2.4.3 or newer" "$tmp/out.log" ||
+  fail "the too old opencode does not name the roles and the minimum: $(cat "$tmp/out.log")"
+MOCK_OPENCODE_VERSION=unknown expect_failure "$bin_opencode" "the version of opencode could not be read"
+expect_failure "$bin" "opencode CLI is not installed"
+grep -Fq "It is configured for: reviewer triage@high." "$tmp/out.log" ||
+  fail "the missing opencode does not name the roles that need it: $(cat "$tmp/out.log")"
+printf 'implementer: codex model-a\nreviewer: claude model-b\n' >"$config"
 
 # The supervisor (Issue 366) is optional: without its line doctor.sh says
 # that queue.sh calls no language model; with it, its files must exist, it is

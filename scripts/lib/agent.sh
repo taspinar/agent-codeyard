@@ -47,6 +47,24 @@ AGENT_WRITE_ROLES="project-grill project-planner implementer triage-implementer"
 # opened: the policies, the prompts, the schemas, the plans, the reviews, the
 # triage, the run files, and agents.conf stay as the sandbox leaves them.
 AGENT_CODEX_WRITABLE_DIRS=".agents/completion .agents/handoffs .agents/summaries .agents/manual-steps"
+# The oldest opencode that a session is started with: the version on which
+# the spike of Issue 357 confirmed the flags of 'opencode run', its JSON
+# events, and the permission format of its configuration.
+AGENT_OPENCODE_MIN_VERSION="2.4.3"
+# The configuration of a read-only opencode session (Issue 357): every tool is
+# denied, then reading, finding, and searching files are allowed; the last
+# matching rule wins. A list of denials would not do: with edit, shell, and
+# web access denied, the model fell back to opencode's 'execute' and
+# 'subagent' tools, which were still allowed.
+AGENT_OPENCODE_READ_ONLY_CONFIG='{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" }
+  ]
+}'
 
 agent_fail() {
   echo "Error: $*" >&2
@@ -228,12 +246,16 @@ agent_check_pair() {
   local model_pattern='^[A-Za-z0-9][A-Za-z0-9._:/+@-]*$'
 
   case "$provider" in
-    codex | claude) ;;
-    *) agent_fail "unsupported agent '$provider'$where. Supported agents: codex, claude." ;;
+    codex | claude | opencode) ;;
+    *) agent_fail "unsupported agent '$provider'$where. Supported agents: codex, claude, opencode." ;;
   esac
 
   [[ "$model" =~ $model_pattern ]] ||
     agent_fail "model must use only letters, numbers, '.', '_', ':', '/', '+', '@', or '-': $model$where"
+
+  # opencode names a model with its provider: 'ollama/qwen3-coder:30b'.
+  [[ "$provider" != "opencode" || "$model" == ?*/?* ]] ||
+    agent_fail "an opencode model is '<provider>/<model>', such as 'ollama/qwen3-coder:30b': $model$where"
 
   case "$provider:$model" in
     codex:fable | claude:astra)
@@ -244,11 +266,51 @@ agent_check_pair() {
 
 # agent_validate <provider> <model>
 # Checks the pair that was selected for a role (agent_check_pair), and that
-# the CLI of its provider is installed.
+# the CLI of its provider is installed; for opencode also that its version is
+# at least AGENT_OPENCODE_MIN_VERSION.
 agent_validate() {
+  local version
+
   agent_check_pair "$1" "$2"
   command -v "$1" >/dev/null 2>&1 ||
     agent_fail "'$1' command not found. Install the $1 CLI or select another agent."
+  if [[ "$1" == "opencode" ]]; then
+    version="$(agent_opencode_version)"
+    [[ -n "$version" ]] ||
+      agent_fail "the version of opencode could not be read ('opencode --version'); Codeyard needs opencode $AGENT_OPENCODE_MIN_VERSION or newer."
+    agent_version_at_least "$version" "$AGENT_OPENCODE_MIN_VERSION" ||
+      agent_fail "opencode $version is too old; Codeyard needs opencode $AGENT_OPENCODE_MIN_VERSION or newer. Upgrade it with 'opencode upgrade'."
+  fi
+}
+
+# agent_opencode_version
+# Prints the version of the installed opencode as <major>.<minor>.<patch>,
+# from 'opencode --version' ('opencode v2.4.3' or '2.4.3'), or nothing when
+# it cannot be read. Bash builtins only: doctor.sh calls it.
+agent_opencode_version() {
+  local output
+  local pattern='([0-9]+)\.([0-9]+)\.([0-9]+)'
+
+  output="$(opencode --version 2>/dev/null </dev/null)" || return 0
+  [[ "$output" =~ $pattern ]] || return 0
+  printf '%s.%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+}
+
+# agent_version_at_least <version> <minimum>
+# Exits 0 when <version> is <minimum> or newer; both <major>.<minor>.<patch>.
+agent_version_at_least() {
+  local -a have want
+  local i
+
+  IFS=. read -r -a have <<<"$1"
+  IFS=. read -r -a want <<<"$2"
+  for i in 0 1 2; do
+    if ((10#${have[$i]:-0} != 10#${want[$i]:-0})); then
+      ((10#${have[$i]:-0} > 10#${want[$i]:-0}))
+      return
+    fi
+  done
+  return 0
 }
 
 # agent_resolve <root> <role> [provider-override] [model-override] [level]
@@ -415,10 +477,16 @@ agent_codex_writable_roots() {
   printf 'sandbox_workspace_write.writable_roots=[%s]' "$roots"
 }
 
-# agent_session_notice <provider>
+# agent_session_notice <provider> [model]
 # Tells the user how an interactive session behaves and how the calling
 # script continues, before the agent's own interface takes over the terminal.
+# opencode runs only read-only sessions, which show nothing in the terminal:
+# its line says that one starts.
 agent_session_notice() {
+  if [[ "$1" == "opencode" ]]; then
+    echo "Starting opencode (${2:-}) with read-only permissions..."
+    return 0
+  fi
   echo "An interactive $1 session starts now. This script waits for it."
   case "$1" in
     claude)
@@ -686,6 +754,12 @@ agent_run_session() {
     *) agent_fail "unknown permission profile '$profile'. Known profiles: write, unattended, read-only." ;;
   esac
 
+  # opencode runs read-only sessions only (Issue 357): it is refused for the
+  # other profiles before anything is said or started.
+  if [[ "$provider" == "opencode" && "$profile" != "read-only" ]]; then
+    agent_fail "agent '$provider' cannot enforce permission profile '$profile'."
+  fi
+
   if [[ "$profile" != "write" && -z "$output_file" ]]; then
     agent_fail "permission profile '$profile' requires an output file."
   fi
@@ -885,8 +959,132 @@ agent_run_session() {
         jq -r '.result // empty' "$envelope" >"$output_file" 2>/dev/null ||
         cp "$envelope" "$output_file"
       ;;
+    opencode:read-only)
+      agent_opencode_read_only "$model" "$workdir" "$prompt" "$output_file" "$context_file" "$schema_file"
+      return
+      ;;
     *)
       agent_fail "agent '$provider' cannot enforce permission profile '$profile'."
       ;;
   esac
+}
+
+# agent_opencode_read_only <model> <workdir> <prompt> <output-file> <context-file> [schema-file]
+# The read-only session of opencode (Issue 357). Its configuration,
+# AGENT_OPENCODE_READ_ONLY_CONFIG, is written to a file outside the work
+# directory for this session and passed with OPENCODE_CONFIG. A work
+# directory with its own opencode configuration (.opencode/, opencode.json,
+# opencode.jsonc) is refused: opencode reads it too, and a change under
+# review could allow there what the session's file denies. 'opencode run'
+# has no option for the directory, so it starts in the work directory; the
+# prompt, the context, and, with a schema, the instruction to answer with
+# one JSON object that validates against it are given together on standard
+# input. opencode enforces no schema: the caller validates the answer. Its
+# JSON events go to <output-file>.events, where the run records find the
+# usage, and its error output to <output-file>.log. The answer is the text of
+# the last 'text' event, without a Markdown code fence around it.
+#
+# opencode exits 0 also when it rejected a tool call, so the exit status is
+# not enough: the session failed when it exited with another status, when a
+# tool call ended with the status 'error', when an event of the type 'error'
+# came, when opencode rejected a permission it could not ask for, or when no
+# 'text' event came.
+agent_opencode_read_only() {
+  local model="$1"
+  local workdir="$2"
+  local prompt="$3"
+  local output_file="$4"
+  local context_file="$5"
+  local schema_file="${6:-}"
+  local events="$output_file.events"
+  local log="$output_file.log"
+  local session
+  local status=0
+  local failure=""
+  local text
+  local escape=$'\e'
+  local path
+
+  command -v jq >/dev/null 2>&1 || agent_fail "jq is required for an opencode session."
+  for path in .opencode opencode.json opencode.jsonc; do
+    if [[ -e "$workdir/$path" ]]; then
+      echo "Error: $workdir has its own opencode configuration ($path); a read-only opencode session is not started there, because that configuration could allow what the session's denies. Use another agent for this role." >&2
+      return 1
+    fi
+  done
+
+  session="$(mktemp -d "${TMPDIR:-/tmp}/codeyard-opencode.XXXXXX")" || {
+    echo "Error: could not create the configuration directory of the opencode session." >&2
+    return 1
+  }
+  printf '%s\n' "$AGENT_OPENCODE_READ_ONLY_CONFIG" >"$session/opencode.json"
+  {
+    printf '%s\n' "$prompt"
+    if [[ -s "$context_file" ]]; then
+      printf '\n'
+      cat "$context_file"
+    fi
+    if [[ -n "$schema_file" ]]; then
+      printf '\nAnswer with one JSON object that validates against this JSON Schema, and with nothing else: no other text and no Markdown code fence.\n\n'
+      cat "$schema_file"
+    fi
+  } >"$session/input"
+
+  agent_session_notice opencode "$model"
+  (
+    cd "$workdir"
+    export OPENCODE_CONFIG="$session/opencode.json"
+    agent_cli opencode run --model "$model" --format json
+  ) <"$session/input" >"$events" 2>"$log" || status=$?
+  rm -rf "$session"
+
+  # Its error output is coloured for a terminal.
+  if [[ -s "$log" ]]; then
+    sed "s/${escape}\[[0-9;]*m//g" "$log" >"$log.plain" 2>/dev/null && mv "$log.plain" "$log"
+  fi
+
+  if [[ "$status" -ne 0 ]]; then
+    failure="opencode exited with status $status"
+  elif grep -Eq 'cannot ask the user for permission|auto-rejecting' "$log" 2>/dev/null; then
+    failure="opencode rejected a permission that it could not ask for"
+  elif agent_opencode_events '[.[] | select(.type == "error")] | length > 0' "$events"; then
+    failure="opencode reported an error"
+  elif agent_opencode_events '[.[] | select(.type == "tool_use" and .part.state.status? == "error")] | length > 0' "$events"; then
+    failure="a tool call of the session failed"
+  elif ! agent_opencode_events '[.[] | select(.type == "text" and (.part.text? | type) == "string")] | length > 0' "$events"; then
+    failure="opencode gave no answer"
+  fi
+  if [[ -n "$failure" ]]; then
+    echo "The opencode session failed: $failure. Its events are in $events, its error output in $log." >&2
+    agent_report_failure opencode "$prompt" "$(cat "$log" 2>/dev/null; agent_opencode_errors "$events")"
+    [[ "$status" -ne 0 ]] || status=1
+    return "$status"
+  fi
+
+  text="$(jq -Rrs '[split("\n")[] | select(length > 0) | (try fromjson catch null) | objects
+      | select(.type == "text" and (.part.text? | type) == "string")] | last | .part.text' "$events")"
+  # A model that wraps its JSON answer in a code fence anyway: the fence goes.
+  if [[ -n "$schema_file" ]] && ! jq -e . >/dev/null 2>&1 <<<"$text"; then
+    text="$(printf '%s\n' "$text" | sed -e '1{/^[[:space:]]*```[A-Za-z]*[[:space:]]*$/d;}' -e '${/^[[:space:]]*```[[:space:]]*$/d;}')"
+  fi
+  printf '%s\n' "$text" >"$output_file"
+}
+
+# agent_opencode_events <jq-filter> <events-file>
+# Exits 0 when <jq-filter>, applied to the array of the JSON events of an
+# opencode session, is true. Lines that are not JSON are left out.
+agent_opencode_events() {
+  [[ -s "$2" ]] || return 1
+  jq -Rse '[split("\n")[] | select(length > 0) | (try fromjson catch null) | objects] | '"$1" "$2" >/dev/null 2>&1
+}
+
+# agent_opencode_errors <events-file>: the error messages of an opencode
+# session, from its JSON events, one per line: of an 'error' event, whose
+# shape the spike did not see, and of a failed tool call.
+agent_opencode_errors() {
+  [[ -s "$1" ]] || return 0
+  jq -Rr '(try fromjson catch null) | objects
+    | if .type == "error" then (.error.message? // .error.data.message? // .message? // .part.error? // (.error | tostring?) // tostring)
+      elif .type == "tool_use" and .part.state.status? == "error" then "\(.part.tool // "tool"): \(.part.state.error? // .part.state.output? // "failed")"
+      else empty end | tostring' "$1" 2>/dev/null | awk '!seen[$0]++' || true
 }

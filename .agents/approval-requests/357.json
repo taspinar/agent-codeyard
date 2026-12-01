@@ -1,0 +1,22 @@
+{
+  "schema": "approval-request/v1",
+  "content_tree": "dce6f159fe9809fd57486ef488c513d0752f68ac",
+  "commit": {
+    "branch": "feature/357-add-opencode-as-a",
+    "parent": "552dc2e6886575f5ac49f53933dd1d5f43b232f6",
+    "base": "552dc2e6886575f5ac49f53933dd1d5f43b232f6"
+  },
+  "review": {
+    "round": 1,
+    "verdict": "PASS",
+    "reviewer": "codex (gpt-6-luna)"
+  },
+  "reasons": [
+    ".agents/agents.conf: the file defines or carries out the workflow and its gate",
+    "scripts/lib/agent.sh: the file defines or carries out the workflow and its gate",
+    "the independent review classified the impact on the architecture as major: Adding opencode changes shared agent selection, validation, session execution, usage recording, and doctor checks in scripts/lib/agent.sh, scripts/lib/records.sh, and scripts/doctor.sh; other workflow roles can now depend on this provider. ",
+    "the review could not confirm: ./scripts/verify.sh --all passes.",
+    "the review could not confirm: The shipped `agents.conf` roles and every existing test are unchanged in behaviour."
+  ],
+  "explanation": "Issue #357: Add opencode as a third agent, for read-only roles first (opencode 1 of 4). The merge of this feature needs the owner's approval for the reasons listed; the approval is the owner's review of the pull request on GitHub, bound to the commit by GitHub. This request asks and records; it grants nothing."
+}
