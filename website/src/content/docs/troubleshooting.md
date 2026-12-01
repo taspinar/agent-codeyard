@@ -110,7 +110,7 @@ A prerequisite of the machine is missing: Bash 4 or newer, Git, or `jq` 1.6 or n
 - **Recovered when:** the command runs its checks instead of printing `BUSY`.
 - **Output:** the `BUSY` line of an older `verify.sh` names the holder's run, PID and worktree; the exit status is 75.
 
-An older version of the workflow had a machine-wide slot for the checks that a project marked `heavy:`, and a run that found it held stopped with this line. The slot is removed: a `heavy:` line is now an error of the configuration that names it. Remove the line, and lower `parallel:` on a machine that runs several features at once.
+An older version of the workflow had a machine-wide slot for the checks that a project marked `heavy:`, and a run that found it held stopped with this line. The slot is removed: a `heavy:` line is now an error of the configuration that names it. Remove the line. A machine that runs several features at once keeps its `parallel:` value: lowering it made no batch of runs end sooner.
 
 See <a href="#verification-and-review/heavy-checks-on-a-shared-machine">heavy checks on a shared machine</a>.
 
