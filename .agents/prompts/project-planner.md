@@ -79,6 +79,52 @@ ceremonial ADRs. `docs/decisions/README.md` may be updated only to index or
 explain the ADRs; do not create nested, non-Markdown, symlinked, or binary
 content in that directory.
 
+## A skeleton feature
+
+A feature that changes a path of the `high` class of
+`.agents/policies/risk.conf` is `high`, under every workflow profile, and
+needs the owner's approval for its merge. In a new project those changes
+tend to repeat: each feature adds its toolchain to the project's CI setup
+(`.github/actions/project-setup/`) and its checks to `scripts/verify.conf`,
+so every feature is `high` and no profile makes any of them cheaper
+(`docs/development.md`, "A skeleton feature").
+
+When the roadmap has more than one feature, make its first feature a
+skeleton feature that makes, in one go, every high-risk change the roadmap's
+features foreseeably need:
+
+- the project's CI setup with every toolchain the roadmap names;
+- every check group in `scripts/verify.conf`, as a guarded check for a
+  directory that does not exist yet, such as
+  `frontend-tests: test ! -d frontend || (cd frontend && npm ci && npm test)`;
+- as the first feature, the whole replacement of the template text that
+  the paragraph on the first roadmap feature above asks for: `README.md`
+  with its section on the development workflow, the template section of
+  `CONTRIBUTING.md`, `.github/CODEOWNERS`, and any other placeholder, with
+  the acceptance criterion that none remains.
+
+Besides that replacement, it sets up tooling and check groups only: no
+application code, and no decision that belongs to a later feature's design. Each later feature whose
+directory a guarded check names has an acceptance criterion that the check
+runs once the feature creates that directory, and fails when a test there
+fails, so that the check cannot keep passing while it tests nothing. A later
+feature that still needs a new toolchain in CI is `high` again: name it in
+its risk.
+
+When there is no skeleton feature, because the roadmap has one feature or
+its features need no high-risk change after the first, say why in the
+roadmap.
+
+For a small project, a few features and one owner, say, suggest the
+workflow profile `profile: light` in the roadmap, with the reason, as a line
+that the skeleton feature writes into `risk.conf` in
+`.agents/policy-overrides/` (`docs/repository-setup.md`, "Workflow
+profile"). Suggest `standard`, or no profile, when the project deploys from
+CI or its later features stay on the high-risk paths anyway, and say so.
+The owner decides: approving the planning records the roadmap with the
+suggestion, and the skeleton feature's merge needs the owner's approval
+because the override is protected. Do not write the override yourself.
+
 ## An adopted project
 
 A repository that adopted the workflow around an existing product may hold
