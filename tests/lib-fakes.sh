@@ -17,10 +17,11 @@
 # unless the test says otherwise.
 #
 # make_fake_agents <bin-dir>
-# Creates fake 'codex' and 'claude' executables that log their arguments and
-# standard input and return MOCK_OUTPUT. With MOCK_OUTPUT_FIRST set, the first
-# call of a test returns that value instead. MOCK_AGENT_ACTION is evaluated in
-# the agent's working directory; MOCK_AGENT_EXIT sets the exit status.
+# Creates fake 'codex', 'claude', and 'opencode' executables that log their
+# arguments and standard input and return MOCK_OUTPUT. With MOCK_OUTPUT_FIRST
+# set, the first call of a test returns that value instead. MOCK_AGENT_ACTION
+# is evaluated in the agent's working directory; MOCK_AGENT_EXIT sets the exit
+# status. The fake opencode (make_fake_opencode) answers like opencode v2.4.3.
 unset AGENT_CONFIG_FILE ATTRIBUTION_CONFIG_FILE
 unset RECORDS_RUN_ID RECORDS_FILE RECORDS_COMMAND RECORDS_KIND RECORDS_SUBJECT RECORDS_VERIFICATION RECORDS_DISABLED
 unset WORKFLOW_RISK_HINT
@@ -210,7 +211,88 @@ exit "${MOCK_AGENT_EXIT:-0}"
 AGENT
   cp "$bin/claude" "$bin/codex"
   chmod +x "$bin/claude" "$bin/codex"
+  make_fake_opencode "$bin"
   make_fake_gh_comments "$bin"
+}
+
+# make_fake_opencode <bin-dir>
+# Creates a fake 'opencode' that answers like opencode v2.4.3 did in the spike
+# of Issue 357. 'opencode --version' prints 'opencode v<MOCK_OPENCODE_VERSION>'
+# (2.4.3 by default). 'opencode run' logs to MOCK_AGENT_LOG 'AGENT=opencode',
+# 'ARGS=', 'PWD=', 'OPENCODE_CONFIG=' with the path it was given, and 'ENV='
+# with the trust contract (lib/verification.sh), copies
+# that configuration to MOCK_AGENT_LOG.config and its standard input to
+# MOCK_AGENT_LOG.stdin, and with '--format json' writes its JSON events, one
+# per line: step_start, text with MOCK_OUTPUT (or MOCK_OUTPUT_FIRST on the
+# first call) as part.text, and step_finish with its tokens. MOCK_OPENCODE_EVENTS
+# replaces those events; MOCK_OPENCODE_STDERR is written to its error output.
+# MOCK_AGENT_ACTION and MOCK_AGENT_EXIT as for the other fakes; with
+# MOCK_OPENCODE_UNKNOWN_MODEL set it fails as for an unknown model.
+make_fake_opencode() {
+  cat >"$1/opencode" <<'AGENT'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "--version" || "${1:-}" == "-v" ]]; then
+  echo "opencode v${MOCK_OPENCODE_VERSION:-2.4.3}"
+  exit 0
+fi
+[[ "${1:-}" == "run" ]] || { echo "the fake opencode knows only 'run' and '--version': $*" >&2; exit 2; }
+{
+  echo "AGENT=opencode"
+  echo "ARGS=$*"
+  echo "PWD=$PWD"
+  echo "OPENCODE_CONFIG=${OPENCODE_CONFIG:-}"
+  echo "ENV=VERIFY_TRUSTED_TREES:${VERIFY_TRUSTED_TREES-unset} VERIFY_ORIGIN:${VERIFY_ORIGIN-unset} CODEYARD_AGENT_SESSION:${CODEYARD_AGENT_SESSION-unset}"
+} >>"$MOCK_AGENT_LOG"
+if [[ -n "${OPENCODE_CONFIG:-}" && -f "$OPENCODE_CONFIG" ]]; then
+  cp "$OPENCODE_CONFIG" "$MOCK_AGENT_LOG.config"
+fi
+if [[ ! -t 0 ]]; then
+  cat >"$MOCK_AGENT_LOG.stdin"
+fi
+
+output="${MOCK_OUTPUT:-}"
+if [[ -n "${MOCK_OUTPUT_FIRST:-}" && ! -e "$MOCK_AGENT_LOG.called" ]]; then
+  output="$MOCK_OUTPUT_FIRST"
+fi
+: >"$MOCK_AGENT_LOG.called"
+
+model=""
+json=0
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    --model | -m) model="${args[$((i + 1))]}" ;;
+    --format) [[ "${args[$((i + 1))]}" != json ]] || json=1 ;;
+  esac
+done
+if [[ -n "${MOCK_OPENCODE_UNKNOWN_MODEL:-}" ]]; then
+  printf '[91m[1mError: [0mModel unavailable: %s
+' "$model" >&2
+  exit 1
+fi
+
+if [[ -n "${MOCK_AGENT_ACTION:-}" ]]; then
+  eval "$MOCK_AGENT_ACTION"
+fi
+[[ -z "${MOCK_OPENCODE_STDERR:-}" ]] || printf '%s
+' "$MOCK_OPENCODE_STDERR" >&2
+
+if [[ "$json" -eq 0 ]]; then
+  printf '%s
+' "$output"
+elif [[ -n "${MOCK_OPENCODE_EVENTS+set}" ]]; then
+  printf '%s' "$MOCK_OPENCODE_EVENTS"
+else
+  jq -cn '{type: "step_start", timestamp: 1, sessionID: "ses_fake", part: {type: "step-start"}}'
+  jq -cn --arg text "$output" '{type: "text", timestamp: 2, sessionID: "ses_fake", part: {type: "text", text: $text}}'
+  jq -cn '{type: "step_finish", timestamp: 3, sessionID: "ses_fake",
+    part: {type: "step-finish", reason: "stop", cost: 0, tokens: {input: 120, output: 30, reasoning: 5, cache: {read: 2000, write: 10}}}}'
+fi
+exit "${MOCK_AGENT_EXIT:-0}"
+AGENT
+  chmod +x "$1/opencode"
 }
 
 # make_fake_gh_comments <bin-dir>

@@ -672,4 +672,164 @@ status=0
 MOCK_AGENT_EXIT=9 agent_run unattended claude model-b "$manifest" "the prompt" "$tmp/final.txt" >/dev/null 2>&1 || status=$?
 [[ "$status" -eq 9 && -z "$AGENT_ARTIFACTS_CHANGED" ]] || fail "a session that changed no artifact did not return its own status ($status)"
 
+# opencode, the third agent (Issue 357), for read-only roles. The fake answers
+# like opencode v2.4.3 in the spike of the Issue (tests/lib-fakes.sh).
+make_fake_opencode "$tmp/bin"
+
+# The pair: an opencode model is '<provider>/<model>'; the supported agents
+# name opencode.
+expect_resolved "opencode ollama/qwen3-coder:30b" reviewer opencode ollama/qwen3-coder:30b
+write_config "implementer: claude model-a" "reviewer: opencode anthropic/claude-sonnet-4.5"
+expect_resolved "opencode anthropic/claude-sonnet-4.5" reviewer
+expect_rejected "an opencode model without its provider" reviewer opencode qwen3
+grep -Fq "an opencode model is '<provider>/<model>'" "$tmp/err.log" || fail "an opencode model without its provider was not explained: $(cat "$tmp/err.log")"
+expect_rejected "an opencode model that ends at the slash" reviewer opencode ollama/
+expect_rejected "unsupported provider" reviewer copilot model-x
+grep -Fq "Supported agents: codex, claude, opencode." "$tmp/err.log" || fail "the supported agents do not name opencode: $(cat "$tmp/err.log")"
+rm "$tmp/agents.conf"
+
+# The version: 2.4.3 or newer, compared by number; an older one, or one that
+# cannot be read, is refused with the minimum.
+for version in 2.4.3 2.10.0 3.0.0; do
+  MOCK_OPENCODE_VERSION="$version" expect_resolved "opencode ollama/m" reviewer opencode ollama/m
+done
+for version in 2.4.2 2.3.9 1.99.99; do
+  MOCK_OPENCODE_VERSION="$version" expect_rejected "opencode $version" reviewer opencode ollama/m
+  grep -Fq "opencode $version is too old; Codeyard needs opencode 2.4.3 or newer" "$tmp/err.log" ||
+    fail "a too old opencode $version was not reported: $(cat "$tmp/err.log")"
+done
+MOCK_OPENCODE_VERSION="unknown" expect_rejected "an unreadable opencode version" reviewer opencode ollama/m
+grep -Fq "the version of opencode could not be read" "$tmp/err.log" || fail "an unreadable opencode version was not reported: $(cat "$tmp/err.log")"
+# A missing opencode is named.
+mv "$tmp/bin/opencode" "$tmp/opencode.saved"
+if (PATH="$tmp/bin:$ISOLATED_PATH" agent_resolve "$tmp" reviewer opencode ollama/m) 2>"$tmp/err.log"; then
+  fail "a missing opencode CLI was accepted"
+fi
+grep -Fq "'opencode' command not found" "$tmp/err.log" || fail "a missing opencode CLI was not named: $(cat "$tmp/err.log")"
+mv "$tmp/opencode.saved" "$tmp/bin/opencode"
+
+# The read-only session: a configuration outside the work directory that
+# denies every tool and then allows reading, finding, and searching only, so
+# that edit, shell, web access, opencode's 'execute' and 'subagent', and any
+# other tool are denied (last matching rule wins); started in the work
+# directory with the model and JSON events, the prompt, the context, and the
+# schema on standard input; the answer from the last text event.
+printf 'the context\n' >"$tmp/context.txt"
+printf '{"type": "object", "required": ["verdict"]}\n' >"$tmp/oc-schema.json"
+: >"$MOCK_AGENT_LOG"
+rm -f "$MOCK_AGENT_LOG.config" "$MOCK_AGENT_LOG.stdin"
+MOCK_OUTPUT='{"verdict": "PASS"}' agent_run read-only opencode ollama/qwen3:8b "$workdir" "the opencode prompt" \
+  "$tmp/oc.json" "$tmp/context.txt" "$tmp/oc-schema.json" >"$tmp/oc.out" 2>"$tmp/oc.err" ||
+  fail "an opencode read-only session failed: $(cat "$tmp/oc.err")"
+[[ "$(jq -c . "$tmp/oc.json")" == '{"verdict":"PASS"}' ]] || fail "the opencode answer was not stored: $(cat "$tmp/oc.json")"
+grep -Fqx "Starting opencode (ollama/qwen3:8b) with read-only permissions..." "$tmp/oc.out" ||
+  fail "the opencode session was not announced: $(cat "$tmp/oc.out")"
+grep -Fqx "ARGS=run --model ollama/qwen3:8b --format json" "$MOCK_AGENT_LOG" ||
+  fail "opencode was not started with the model and JSON events only: $(grep '^ARGS=' "$MOCK_AGENT_LOG")"
+grep -Fqx "PWD=$workdir" "$MOCK_AGENT_LOG" || fail "opencode did not run in the work directory"
+grep -Fqx "ENV=VERIFY_TRUSTED_TREES:unset VERIFY_ORIGIN:unset CODEYARD_AGENT_SESSION:1" "$MOCK_AGENT_LOG" ||
+  fail "the opencode agent got the trust contract of its script: $(grep '^ENV=' "$MOCK_AGENT_LOG")"
+config_path="$(sed -n 's/^OPENCODE_CONFIG=//p' "$MOCK_AGENT_LOG")"
+[[ -n "$config_path" && "$config_path" != "$workdir"/* ]] || fail "the opencode configuration is not a file outside the work directory: $config_path"
+[[ ! -e "$config_path" ]] || fail "the configuration of the opencode session was left behind: $config_path"
+[[ -s "$MOCK_AGENT_LOG.config" ]] || fail "opencode did not receive its configuration"
+[[ "$(jq -c '.permissions[0]' "$MOCK_AGENT_LOG.config")" == '{"action":"*","resource":"*","effect":"deny"}' ]] ||
+  fail "the opencode configuration does not deny every tool first: $(cat "$MOCK_AGENT_LOG.config")"
+# effect <action>: the effect of the last rule that matches the action.
+opencode_effect() {
+  jq -r --arg action "$1" '[.permissions[] | select(.action == "*" or .action == $action)] | last | .effect' "$MOCK_AGENT_LOG.config"
+}
+for action in edit write shell bash webfetch websearch execute subagent task todowrite mcp; do
+  [[ "$(opencode_effect "$action")" == "deny" ]] || fail "the read-only opencode configuration does not deny $action"
+done
+for action in read glob grep; do
+  [[ "$(opencode_effect "$action")" == "allow" ]] || fail "the read-only opencode configuration does not allow $action"
+done
+[[ "$(jq '[.permissions[] | select(.effect == "allow")] | length' "$MOCK_AGENT_LOG.config")" -eq 3 ]] ||
+  fail "the read-only opencode configuration allows more than read, glob, and grep"
+if grep -Fq "the opencode prompt" "$MOCK_AGENT_LOG"; then fail "the prompt was passed on the command line"; fi
+grep -Fqx "the opencode prompt" "$MOCK_AGENT_LOG.stdin" || fail "the prompt was not on standard input"
+grep -Fqx "the context" "$MOCK_AGENT_LOG.stdin" || fail "the context was not on standard input"
+grep -Fq "Answer with one JSON object that validates against this JSON Schema" "$MOCK_AGENT_LOG.stdin" &&
+  grep -Fq '"required": ["verdict"]' "$MOCK_AGENT_LOG.stdin" || fail "the schema was not added to the prompt"
+[[ "$(jq -r '.type' "$tmp/oc.json.events" | head -n 1)" == "step_start" ]] || fail "the events of the opencode session were not kept"
+# Without a schema, the answer is stored as it is, and nothing about a schema
+# is said.
+MOCK_OUTPUT='a plain answer' agent_run read-only opencode ollama/qwen3:8b "$workdir" "the prompt" "$tmp/oc.txt" >/dev/null 2>&1 ||
+  fail "an opencode session without a schema failed"
+grep -Fqx "a plain answer" "$tmp/oc.txt" || fail "the plain opencode answer was not stored"
+if grep -Fq "JSON Schema" "$MOCK_AGENT_LOG.stdin"; then fail "a schema instruction was given without a schema"; fi
+# A JSON answer inside a Markdown code fence loses the fence; an answer that
+# is not JSON reaches the caller as it is, whose validation rejects it.
+MOCK_OUTPUT=$'```json\n{"verdict": "PASS"}\n```' agent_run read-only opencode ollama/m "$workdir" "the prompt" \
+  "$tmp/oc.json" /dev/null "$tmp/oc-schema.json" >/dev/null 2>&1 || fail "a fenced opencode answer failed the session"
+[[ "$(jq -c . "$tmp/oc.json")" == '{"verdict":"PASS"}' ]] || fail "the code fence was not removed: $(cat "$tmp/oc.json")"
+MOCK_OUTPUT='I think it passes.' agent_run read-only opencode ollama/m "$workdir" "the prompt" \
+  "$tmp/oc.json" /dev/null "$tmp/oc-schema.json" >/dev/null 2>&1 || fail "an answer that is not JSON failed the session itself"
+grep -Fqx "I think it passes." "$tmp/oc.json" || fail "an answer that is not JSON was not handed to the caller"
+if jq -e . "$tmp/oc.json" >/dev/null 2>&1; then fail "an answer that is not JSON became JSON"; fi
+
+# Write and unattended are refused with the existing message, before anything
+# is said or started.
+for profile in write unattended; do
+  : >"$MOCK_AGENT_LOG"
+  status=0
+  (agent_run "$profile" opencode ollama/m "$workdir" "the prompt" "$tmp/final.txt") >"$tmp/oc.out" 2>"$tmp/err.log" || status=$?
+  [[ "$status" -ne 0 ]] || fail "an opencode $profile session was accepted"
+  grep -Fq "agent 'opencode' cannot enforce permission profile '$profile'." "$tmp/err.log" ||
+    fail "the refused opencode $profile session did not say why: $(cat "$tmp/err.log")"
+  [[ ! -s "$MOCK_AGENT_LOG" && ! -s "$tmp/oc.out" ]] || fail "opencode was started or announced for the $profile profile"
+done
+
+# A failed session, whatever opencode's exit status: an unknown model (status
+# 1, its error output shown without colours), a permission it rejected, a
+# tool call with the status 'error', an error event, and no text event.
+expect_opencode_failure() {
+  local what="$1"
+  local expected="$2"
+  local status=0
+
+  agent_run read-only opencode ollama/m "$workdir" "the prompt" "$tmp/oc.json" /dev/null "$tmp/oc-schema.json" \
+    >/dev/null 2>"$tmp/oc.err" || status=$?
+  [[ "$status" -ne 0 ]] || fail "an opencode session with $what returned success"
+  grep -Fq "$expected" "$tmp/oc.err" || fail "an opencode session with $what did not say: $expected: $(cat "$tmp/oc.err")"
+}
+MOCK_OPENCODE_UNKNOWN_MODEL=1 expect_opencode_failure "an unknown model" "Error: Model unavailable: ollama/m"
+if grep -q $'\e' "$tmp/oc.err"; then fail "the error output of opencode was shown with its colours"; fi
+MOCK_OPENCODE_STDERR="! permission requested: shell (touch asked.txt); auto-rejecting
+Error: This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action." \
+  expect_opencode_failure "a rejected permission" "opencode rejected a permission that it could not ask for"
+MOCK_OPENCODE_EVENTS='{"type":"tool_use","part":{"tool":"grep","state":{"status":"error","error":"pattern is invalid"}}}
+{"type":"text","part":{"text":"{\"verdict\": \"PASS\"}"}}
+' expect_opencode_failure "a failed tool call" "grep: pattern is invalid"
+MOCK_OPENCODE_EVENTS='{"type":"error","error":{"name":"APIError","data":{"message":"rate limit exceeded"}}}
+' expect_opencode_failure "an error event" "This is a usage limit of opencode"
+MOCK_OPENCODE_EVENTS='{"type":"step_start","part":{}}
+{"type":"step_finish","part":{"reason":"stop"}}
+' expect_opencode_failure "no answer" "opencode gave no answer"
+MOCK_AGENT_EXIT=3 expect_opencode_failure "status 3" "opencode exited with status 3"
+
+# A work directory with its own opencode configuration is refused: opencode
+# would read it too, and a change under review could allow what the session
+# denies.
+for path in .opencode opencode.json opencode.jsonc; do
+  mkdir -p "$tmp/oc-own"
+  if [[ "$path" == .opencode ]]; then mkdir -p "$tmp/oc-own/$path"; else printf '{}\n' >"$tmp/oc-own/$path"; fi
+  : >"$MOCK_AGENT_LOG"
+  if agent_run read-only opencode ollama/m "$tmp/oc-own" "the prompt" "$tmp/oc.txt" >/dev/null 2>"$tmp/err.log"; then
+    fail "an opencode session started in a work directory with its own $path"
+  fi
+  grep -Fq "has its own opencode configuration ($path)" "$tmp/err.log" || fail "the own $path was not named: $(cat "$tmp/err.log")"
+  [[ ! -s "$MOCK_AGENT_LOG" ]] || fail "opencode was started beside its own $path"
+  rm -rf "$tmp/oc-own"
+done
+
+# The artifact manifest applies to an opencode session as to the others.
+AGENT_ARTIFACTS_CHANGED=""
+status=0
+MOCK_AGENT_ACTION="printf ' ' >>'$manifest/.agents/exceptions/artifact.json'" \
+  agent_run read-only opencode ollama/m "$manifest" "the prompt" "$tmp/oc.txt" >/dev/null 2>&1 || status=$?
+[[ "$status" -eq 5 && "$AGENT_ARTIFACTS_CHANGED" == ".agents/exceptions/artifact.json" ]] ||
+  fail "an opencode session that changed an artifact returned $status: $AGENT_ARTIFACTS_CHANGED"
+
 echo "agent tests passed"

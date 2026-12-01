@@ -58,11 +58,13 @@
 #
 # usage holds what the provider reported, with its own field names, and
 # "source" says where it came from: "claude-result", "codex-events",
-# "interactive" (a session in the human's terminal reports nothing), or
-# "unavailable". A figure the provider did not report is null, never zero.
-# "total_input" adds up what the provider counts as input: for Claude the
-# input, cache creation, and cache read tokens, which it reports apart; for
-# Codex the input tokens, which already include the cached ones.
+# "opencode-events", "interactive" (a session in the human's terminal
+# reports nothing), or "unavailable". A figure the provider did not report
+# is null, never zero. "total_input" adds up what the provider counts as
+# input: for Claude the input, cache creation, and cache read tokens, which
+# it reports apart; for Codex the input tokens, which already include the
+# cached ones; for opencode the input, cache read, and cache write tokens of
+# its steps, which it reports apart.
 #
 # Nothing here may change the outcome of a step: a record that cannot be
 # written is reported on standard error and the work goes on. No prompt, no
@@ -690,6 +692,39 @@ records_usage() {
                 total_input: $input.total
               }
             + ({input_tokens: $input.partial, cached_input_tokens: $cached.partial, output_tokens: $output.partial}
+                | with_entries(select(.value != null)) | if length == 0 then {} else {partial: .} end)
+          end' "$events" 2>/dev/null && return 0
+      fi
+      ;;
+    opencode)
+      if [[ -s "$events" ]]; then
+        # One 'step_finish' event per step of the session, with the tokens
+        # of that step; the steps of a call add up. A field that a step did
+        # not report is null for the call, as for Codex; what the other
+        # steps reported is kept apart, under "partial".
+        jq -cRs '[split("\n")[] | select(length > 0) | (try fromjson catch null) | objects] as $events
+          | [$events[] | select(.type == "step_finish") | .part.tokens? | if type == "object" then . else {} end] as $steps
+          | def field(f): [$steps[] | f] as $values
+              | if ($values | all(type == "number")) then {total: ($values | add), partial: null}
+                elif ($values | any(type == "number")) then {total: null, partial: ([$values[] | numbers] | add)}
+                else {total: null, partial: null} end;
+          if ($steps | length) == 0 then {source: "unavailable"} else
+            (field(.input?)) as $input | (field(.output?)) as $output | (field(.reasoning?)) as $reasoning
+            | (field(.cache?.read?)) as $read | (field(.cache?.write?)) as $write
+            | {
+                source: "opencode-events",
+                steps: ($steps | length),
+                steps_without_usage: ([$steps[] | select(length == 0)] | length),
+                input_tokens: $input.total,
+                output_tokens: $output.total,
+                reasoning_tokens: $reasoning.total,
+                cache_read_tokens: $read.total,
+                cache_write_tokens: $write.total,
+                total_input: (if $input.total == null or $read.total == null or $write.total == null then null
+                  else $input.total + $read.total + $write.total end)
+              }
+            + ({input_tokens: $input.partial, output_tokens: $output.partial, reasoning_tokens: $reasoning.partial,
+                cache_read_tokens: $read.partial, cache_write_tokens: $write.partial}
                 | with_entries(select(.value != null)) | if length == 0 then {} else {partial: .} end)
           end' "$events" 2>/dev/null && return 0
       fi
