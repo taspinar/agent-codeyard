@@ -186,6 +186,97 @@ run_review "$repo" || {
 grep -Fq "deleted file mode" "$repo.log.stdin" || fail "a deleted ADR was not shown to the reviewer"
 grep -Fq -- "-# ADR 001: Local storage" "$repo.log.stdin" || fail "the deleted ADR content was not shown"
 
+# The planning reviewer uses another model family than project-planner and
+# project-grill (Issue 358): a shared family is refused before a reviewer
+# starts, naming the family; a declared family counts; another family runs.
+repo="$(setup_repo same-family-planner)"
+printf 'project-planner: claude model-x\nplanning-reviewer: claude model-p\n' >"$repo/.agents/agents.conf"
+expect_no_review "$repo" "the planning reviewer shares the family of project-planner"
+grep -Fq "the planning reviewer and project-planner would both use the model family anthropic" "$repo.out" ||
+  { cat "$repo.out" >&2; fail "the refusal does not name project-planner and the family"; }
+expect_no_review "$repo" "--agent gives the reviewer the family of project-planner" --agent claude --model model-q
+run_review "$repo" --agent codex --model model-c || {
+  cat "$repo.out" >&2
+  fail "a planning reviewer of another family than project-planner was refused"
+}
+
+repo="$(setup_repo same-family-grill)"
+printf 'project-grill: codex model-g\nproject-planner: claude model-x\nplanning-reviewer: claude model-p family=acme\n' >"$repo/.agents/agents.conf"
+run_review "$repo" || {
+  cat "$repo.out" >&2
+  fail "a planning reviewer that declares another family was refused"
+}
+rm -rf "$repo/.agents/reviews"/planning-* "$repo.log" "$repo.log.stdin"
+printf 'project-grill: codex model-g family=acme\nproject-planner: claude model-x\nplanning-reviewer: claude model-p family=acme\n' >"$repo/.agents/agents.conf"
+expect_no_review "$repo" "the planning reviewer shares the declared family of project-grill"
+grep -Fq "the planning reviewer and project-grill would both use the model family acme" "$repo.out" ||
+  { cat "$repo.out" >&2; fail "the refusal does not name project-grill and the declared family"; }
+
+# The families are those the planning roles ran with (run records of the
+# planning's name), also when --agent and --model chose another model than
+# their lines: a planner configured as claude that ran as codex admits a
+# claude reviewer and refuses a codex one; a planner configured as codex
+# that ran as claude refuses a claude reviewer. The records of another
+# planning and of a feature do not count.
+write_planning_record() {
+  local repo="$1"
+  local kind="$2"
+  local subject="$3"
+  local role="$4"
+  local agent="$5"
+  local model="$6"
+  local family="$7"
+  local run="20260101T000000Z-$RANDOM$RANDOM"
+
+  mkdir -p "$repo/.agents/run/records"
+  {
+    jq -cn --arg run "$run" --arg kind "$kind" --arg subject "$subject" \
+      '{schema: "run-record/v1", run: $run, type: "run-start", kind: $kind, subject: $subject}'
+    jq -cn --arg run "$run" --arg role "$role" --arg agent "$agent" --arg model "$model" --arg family "$family" \
+      '{schema: "run-record/v1", run: $run, type: "agent-call", id: "c1", role: $role, agent: $agent, model: $model, status: 0}
+       + (if $family == "" then {} else {family: $family} end)'
+  } >"$repo/.agents/run/records/$run.jsonl"
+}
+
+repo="$(setup_repo recorded-planner-override)"
+printf 'project-planner: claude model-x
+planning-reviewer: claude model-p
+' >"$repo/.agents/agents.conf"
+write_planning_record "$repo" planning project-bootstrap project-planner codex model-c openai
+run_review "$repo" || {
+  cat "$repo.out" >&2
+  fail "a planning reviewer of another family than the recorded project-planner was refused"
+}
+rm -rf "$repo/.agents/reviews"/planning-* "$repo.log" "$repo.log.stdin"
+expect_no_review "$repo" "the reviewer shares the recorded family of project-planner" --agent codex --model model-r
+grep -Fq "the planning reviewer and project-planner would both use the model family openai" "$repo.out" ||
+  { cat "$repo.out" >&2; fail "the refusal does not name the recorded family of project-planner"; }
+grep -Fq "codex model-c in the sessions of planning/project-bootstrap" "$repo.out" ||
+  { cat "$repo.out" >&2; fail "the refusal does not name the recorded session of project-planner"; }
+
+repo="$(setup_repo recorded-grill-override)"
+printf 'project-grill: codex model-g
+project-planner: codex model-c
+planning-reviewer: claude model-p
+' >"$repo/.agents/agents.conf"
+# A record of an earlier version holds no family: claude gives anthropic.
+write_planning_record "$repo" planning project-bootstrap project-grill claude model-y ""
+expect_no_review "$repo" "the reviewer shares the recorded family of project-grill"
+grep -Fq "the planning reviewer and project-grill would both use the model family anthropic" "$repo.out" ||
+  { cat "$repo.out" >&2; fail "the refusal does not name the recorded family of project-grill"; }
+
+repo="$(setup_repo records-of-others)"
+printf 'project-grill: codex model-g
+project-planner: codex model-c
+planning-reviewer: claude model-p
+' >"$repo/.agents/agents.conf"
+write_planning_record "$repo" planning other-planning project-planner claude model-z anthropic
+write_planning_record "$repo" feature project-bootstrap project-planner claude model-z anthropic
+run_review "$repo" || {
+  cat "$repo.out" >&2
+  fail "a record of another planning or of a feature counted for project-planner"
+}
+
 # Preconditions fail before a reviewer starts.
 repo="$(setup_repo not-planning)"
 git -C "$repo" switch -q -c feature/1-x

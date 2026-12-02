@@ -30,9 +30,11 @@ AGENT_ROLES="project-grill project-planner planning-reviewer implementer reviewe
 AGENT_FEATURE_ROLES="implementer reviewer triage triage-implementer"
 AGENT_LEVELS="low medium high"
 # A reviewing role and the role whose work it reviews, which should use
-# different providers; doctor.sh checks the resolved pair. The supervisor
-# judges the implementer's work in one of its tasks (supervise.sh
-# screenshots), which refuses the provider the implementer ran with.
+# different model families (agent_model_family); doctor.sh checks the
+# resolved pair, review-feature.sh refuses a reviewer of the family the
+# implementer ran with. The supervisor judges the implementer's work in one
+# of its tasks (supervise.sh screenshots), which refuses the family the
+# implementer ran with.
 AGENT_REVIEW_PAIRS="reviewer:implementer planning-reviewer:project-planner planning-reviewer:project-grill supervisor:implementer"
 # The roles that run with the 'write' or the 'unattended' profile; doctor.sh
 # checks the Codex sandbox when one of them uses Codex.
@@ -161,6 +163,98 @@ agent_blocked_reason() {
   sed -n 's/^[[:space:]]*BLOCKED:[[:space:]]*//p' "$1" | tail -n 1
 }
 
+# The model family of a role (Issue 358): which vendor trained the model,
+# whatever CLI runs it. Independence of a review means a different family:
+# an opencode reviewer with an Anthropic model is no second opinion on a
+# Claude Code implementer, and two opencode roles with models of different
+# vendors are. The tables below are the only place that maps a provider and
+# a model to a family; docs/development.md ("Model family") shows them.
+#
+# AGENT_FAMILY_BACKENDS: an opencode backend (the part of the model before
+# the first '/') whose models are all of one vendor.
+AGENT_FAMILY_BACKENDS="anthropic:anthropic openai:openai azure:openai google:google google-vertex:google mistral:mistral deepseek:deepseek xai:xai"
+# AGENT_FAMILY_MODELS: the start of a model name (lower case, without the
+# backend and any vendor prefix) and its family, for the backends that serve
+# models of several vendors, local ones such as ollama or lmstudio and
+# routers such as openrouter. The longer prefix comes first where two
+# overlap.
+AGENT_FAMILY_MODELS="claude:anthropic gpt-oss:openai gpt:openai codex:openai o1:openai o3:openai o4:openai qwen:qwen codestral:mistral devstral:mistral magistral:mistral ministral:mistral mistral:mistral mixtral:mistral codellama:meta llama:meta gemini:google gemma:google deepseek:deepseek phi:microsoft grok:xai kimi:moonshot glm:zhipu granite:ibm"
+
+# agent_model_family <provider> <model>
+# Prints the model family of <model> run by <provider>: 'anthropic' for
+# claude, 'openai' for codex, and for opencode the family of its backend
+# (AGENT_FAMILY_BACKENDS) or, for a backend that serves several vendors, of
+# the vendor the model names after the backend ('openrouter/anthropic/...')
+# or of the start of the model's own name (AGENT_FAMILY_MODELS). 'unknown'
+# for anything else. Bash builtins only: doctor.sh calls it.
+agent_model_family() {
+  local provider="$1"
+  local model="${2,,}"
+  local backend
+  local rest
+  local vendor
+  local name
+  local entry
+
+  case "$provider" in
+    claude) echo anthropic; return 0 ;;
+    codex) echo openai; return 0 ;;
+    opencode) ;;
+    *) echo unknown; return 0 ;;
+  esac
+  backend="${model%%/*}"
+  rest="${model#*/}"
+  [[ "$rest" != "$model" ]] || { echo unknown; return 0; }
+  for vendor in "$backend" "${rest%%/*}"; do
+    for entry in $AGENT_FAMILY_BACKENDS; do
+      [[ "$vendor" != "${entry%%:*}" ]] || { echo "${entry#*:}"; return 0; }
+    done
+    [[ "$rest" == */* ]] || break
+  done
+  name="${rest##*/}"
+  for entry in $AGENT_FAMILY_MODELS; do
+    [[ "$name" != "${entry%%:*}"* ]] || { echo "${entry#*:}"; return 0; }
+  done
+  echo unknown
+}
+
+# agent_role_families <issue> <role> [kind]
+# Prints the model families that <role> ran with for feature <issue> (or,
+# with <kind> 'planning', for the planning named <issue>), one
+# per line: the family, a tab, the number of its calls, a tab, and the
+# providers and models of those calls ('claude opus, opencode
+# anthropic/claude-x'). A call that a record of an earlier version holds
+# without a family (records_role_models) gets the family of its provider and
+# model, the provider itself for claude and codex. Nothing without a
+# recorded call.
+agent_role_families() {
+  local family
+  local provider
+  local model
+  local count
+  local families=" "
+  local -A counts=()
+  local -A agents=()
+
+  while IFS=$'\t' read -r provider model family count; do
+    [[ -n "$provider" ]] || continue
+    [[ -n "$family" && "$family" != "-" ]] || family="$(agent_model_family "$provider" "$model")"
+    [[ "$families" == *" $family "* ]] || families+="$family "
+    counts[$family]=$((${counts[$family]:-0} + count))
+    [[ ", ${agents[$family]:-}, " == *", $provider $model, "* ]] ||
+      agents[$family]="${agents[$family]:+${agents[$family]}, }$provider $model"
+  done < <(records_role_models "$1" "$2" "${3:-feature}")
+  for family in $families; do
+    printf '%s\t%s\t%s\n' "$family" "${counts[$family]}" "${agents[$family]}"
+  done
+}
+
+# agent_family_text <family> <provider> <model>
+# The family as a message names it: 'anthropic (claude opus)'.
+agent_family_text() {
+  printf '%s (%s %s)' "$1" "$2" "$3"
+}
+
 # agent_lookup <root> <role> [level]
 # Validates the complete configuration while it reads the file: the structure
 # of every line, and the provider and the model of every line, the level
@@ -168,18 +262,22 @@ agent_blocked_reason() {
 # An invalid line of any role fails before a role is resolved. Only the CLI
 # of a provider is not checked here: a missing CLI is reported for the
 # provider that is selected (agent_validate), and doctor.sh for the
-# providers that the file needs. Sets AGENT_CONFIG_PROVIDER and
-# AGENT_CONFIG_MODEL from the plain line of the role, AGENT_LEVEL_PROVIDER
-# and AGENT_LEVEL_MODEL from its line for <level>, and AGENT_CONFIG_LEVELS
+# providers that the file needs. Sets AGENT_CONFIG_PROVIDER,
+# AGENT_CONFIG_MODEL, and AGENT_CONFIG_FAMILY from the plain line of the
+# role, AGENT_LEVEL_PROVIDER, AGENT_LEVEL_MODEL, and AGENT_LEVEL_FAMILY from
+# its line for <level>, and AGENT_CONFIG_LEVELS
 # to the levels the role has a line for. What has no line, or the whole
-# file, stays empty.
+# file, stays empty. The family of a line is the one it declares with a
+# third field 'family=<name>', or else agent_model_family of its provider
+# and model.
 agent_lookup() {
   local root="$1"
   local role="$2"
   local level="${3:-}"
   local config="${AGENT_CONFIG_FILE:-$root/.agents/agents.conf}"
   local comment_pattern='^[[:space:]]*(#.*)?$'
-  local entry_pattern='^([a-z][a-z-]*)(@([a-z]+))?:[[:space:]]*([^[:space:]]+)[[:space:]]+([^[:space:]]+)[[:space:]]*$'
+  local entry_pattern='^([a-z][a-z-]*)(@([a-z]+))?:[[:space:]]*([^[:space:]]+)[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?[[:space:]]*$'
+  local family_pattern='^family=([a-z0-9][a-z0-9-]*)$'
   local line
   local line_number=0
   local seen=" "
@@ -188,11 +286,15 @@ agent_lookup() {
   local entry_key
   local entry_provider
   local entry_model
+  local entry_extra
+  local entry_family
 
   AGENT_CONFIG_PROVIDER=""
   AGENT_CONFIG_MODEL=""
+  AGENT_CONFIG_FAMILY=""
   AGENT_LEVEL_PROVIDER=""
   AGENT_LEVEL_MODEL=""
+  AGENT_LEVEL_FAMILY=""
   AGENT_CONFIG_LEVELS=""
 
   [[ " $AGENT_ROLES " == *" $role "* ]] || agent_fail "unknown agent role: $role"
@@ -203,11 +305,12 @@ agent_lookup() {
     line_number=$((line_number + 1))
     [[ "$line" =~ $comment_pattern ]] && continue
     [[ "$line" =~ $entry_pattern ]] ||
-      agent_fail "malformed entry on line $line_number of $config; expected '<role>: <provider> <model>' or '<role>@<level>: <provider> <model>'."
+      agent_fail "malformed entry on line $line_number of $config; expected '<role>: <provider> <model> [family=<name>]' or '<role>@<level>: <provider> <model> [family=<name>]'."
     entry_role="${BASH_REMATCH[1]}"
     entry_level="${BASH_REMATCH[3]}"
     entry_provider="${BASH_REMATCH[4]}"
     entry_model="${BASH_REMATCH[5]}"
+    entry_extra="${BASH_REMATCH[7]}"
     [[ " $AGENT_ROLES " == *" $entry_role "* ]] ||
       agent_fail "unknown role '$entry_role' on line $line_number of $config. Known roles: $AGENT_ROLES"
     [[ -z "$entry_level" || " $AGENT_LEVELS " == *" $entry_level "* ]] ||
@@ -217,16 +320,27 @@ agent_lookup() {
       agent_fail "role '$entry_key' is configured more than once in $config."
     seen+="$entry_key "
     agent_check_pair "$entry_provider" "$entry_model" " for role '$entry_key' on line $line_number of $config"
+    if [[ -n "$entry_extra" ]]; then
+      [[ "$entry_extra" =~ $family_pattern ]] ||
+        agent_fail "the third field of line $line_number of $config is '$entry_extra'; the only one allowed is 'family=<name>', the model family in lower-case letters, digits, and '-', such as 'family=anthropic'."
+      entry_family="${BASH_REMATCH[1]}"
+      [[ "$entry_family" != "unknown" ]] ||
+        agent_fail "'family=unknown' on line $line_number of $config declares nothing; name the family of the model, or remove the field."
+    else
+      entry_family="$(agent_model_family "$entry_provider" "$entry_model")"
+    fi
 
     [[ "$entry_role" == "$role" ]] || continue
     if [[ -z "$entry_level" ]]; then
       AGENT_CONFIG_PROVIDER="$entry_provider"
       AGENT_CONFIG_MODEL="$entry_model"
+      AGENT_CONFIG_FAMILY="$entry_family"
     else
       AGENT_CONFIG_LEVELS+="${AGENT_CONFIG_LEVELS:+ }$entry_level"
       if [[ "$entry_level" == "$level" ]]; then
         AGENT_LEVEL_PROVIDER="$entry_provider"
         AGENT_LEVEL_MODEL="$entry_model"
+        AGENT_LEVEL_FAMILY="$entry_family"
       fi
     fi
   done <"$config"
@@ -314,7 +428,9 @@ agent_version_at_least() {
 }
 
 # agent_resolve <root> <role> [provider-override] [model-override] [level]
-# Sets AGENT_PROVIDER and AGENT_MODEL, or fails before any side effect. With
+# Sets AGENT_PROVIDER, AGENT_MODEL, and AGENT_FAMILY (the family the line of
+# the configuration declares when the provider and the model are that
+# line's, else agent_model_family), or fails before any side effect. With
 # a <level>, the risk level of the feature the role runs for, the line
 # '<role>@<level>' of the configuration is taken before the plain line of the
 # role; the command line comes before both. AGENT_LEVEL holds the level and
@@ -328,6 +444,7 @@ agent_resolve() {
   local level="${5:-}"
   local config_provider
   local config_model
+  local config_family
   local configured
   local selection
   local provider
@@ -338,11 +455,13 @@ agent_resolve() {
   if [[ -n "$level" && -n "$AGENT_LEVEL_PROVIDER" ]]; then
     config_provider="$AGENT_LEVEL_PROVIDER"
     config_model="$AGENT_LEVEL_MODEL"
+    config_family="$AGENT_LEVEL_FAMILY"
     configured="role '$role' at risk level $level ('$role@$level')"
     selection="level-line"
   else
     config_provider="$AGENT_CONFIG_PROVIDER"
     config_model="$AGENT_CONFIG_MODEL"
+    config_family="$AGENT_CONFIG_FAMILY"
     configured="role '$role'"
     selection="plain-line"
   fi
@@ -363,6 +482,11 @@ agent_resolve() {
   agent_validate "$provider" "$model"
   AGENT_PROVIDER="$provider"
   AGENT_MODEL="$model"
+  if [[ "$provider" == "$config_provider" && "$model" == "$config_model" ]]; then
+    AGENT_FAMILY="$config_family"
+  else
+    AGENT_FAMILY="$(agent_model_family "$provider" "$model")"
+  fi
   # The role, the level, and the selection the run records name for the
   # agent calls that follow.
   AGENT_ROLE="$role"
@@ -570,21 +694,29 @@ agent_run() {
   local call=""
   local status=0
   local manifest_before
+  local family
 
   started="$(date +%s)"
   # The start of the call, so that an interrupted one stays visible, and at
   # its end the duration and the usage its provider reported; nothing of the
-  # prompt or of the answer.
+  # prompt or of the answer. The model family is the one agent_resolve
+  # resolved for this provider and model, so that a declared family
+  # ('family=<name>') is recorded too.
+  if [[ "$2" == "${AGENT_PROVIDER:-}" && "$3" == "${AGENT_MODEL:-}" && -n "${AGENT_FAMILY:-}" ]]; then
+    family="$AGENT_FAMILY"
+  else
+    family="$(agent_model_family "$2" "$3")"
+  fi
   if declare -F records_agent_start >/dev/null; then
     call="$(records_id)"
-    records_agent_start "$call" "${AGENT_ROLE:-unknown}" "$1" "$2" "$3" "${AGENT_LEVEL:-}" "${AGENT_SELECTION:-}"
+    records_agent_start "$call" "${AGENT_ROLE:-unknown}" "$1" "$2" "$3" "${AGENT_LEVEL:-}" "${AGENT_SELECTION:-}" "$family"
   fi
   AGENT_ARTIFACTS_CHANGED=""
   manifest_before="$(fingerprint_manifest "$4")"
   agent_run_session "$@" || status=$?
   agent_artifacts_check "$4" "$manifest_before" || status=5
   if declare -F records_agent_call >/dev/null; then
-    records_agent_call "${AGENT_ROLE:-unknown}" "$1" "$2" "$3" "$(($(date +%s) - started))" "$status" "${6:-}" "$call" "${AGENT_LEVEL:-}" "${AGENT_SELECTION:-}"
+    records_agent_call "${AGENT_ROLE:-unknown}" "$1" "$2" "$3" "$(($(date +%s) - started))" "$status" "${6:-}" "$call" "${AGENT_LEVEL:-}" "${AGENT_SELECTION:-}" "$family"
   fi
   return "$status"
 }

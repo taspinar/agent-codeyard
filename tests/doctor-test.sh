@@ -238,7 +238,7 @@ grep -Eq "^OK +the supervisor role is configured \(claude model-s\), read-only" 
 if grep -Eq '^WARNING +roles .supervisor.' "$tmp/out.log"; then fail "a supervisor of another provider was warned about"; fi
 printf 'implementer: codex model-a\nreviewer: claude model-b\nsupervisor: codex model-s\n' >"$config"
 run_doctor "$bin" || { cat "$tmp/out.log" >&2; fail "a supervisor of the implementer's provider was reported as a failure"; }
-grep -Eq "^WARNING +roles 'supervisor' and 'implementer' use the same agent \(codex\)" "$tmp/out.log" ||
+grep -Eq "^WARNING +roles 'supervisor' and 'implementer' use the same model family \(openai: codex model-s and codex model-a\)" "$tmp/out.log" ||
   fail "a supervisor of the implementer's provider is not warned about: $(cat "$tmp/out.log")"
 printf 'implementer: codex model-a\nreviewer: claude model-b\n' >"$config"
 rm -rf "$fixture/.agents/prompts" "$fixture/.agents/schemas"

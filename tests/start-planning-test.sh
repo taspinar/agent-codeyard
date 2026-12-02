@@ -273,7 +273,11 @@ setup_repo() {
   cp "$script_source" "$seed/scripts/start-planning.sh"
   mkdir -p "$seed/scripts/lib"
   cp "$root"/scripts/lib/*.sh "$seed/scripts/lib/"
-  printf 'project-grill: codex astra\nproject-planner: codex astra\n' >"$seed/.agents/agents.conf"
+  # --agent and --model select the writing roles only (Issue 358): the Draft
+  # reviewer keeps its own line, whose declared family differs from the
+  # families of both fakes, so the cases may select either one.
+  printf 'project-grill: codex astra\nproject-planner: codex astra\nplanning-reviewer: codex astra family=draft-review\n' \
+    >"$seed/.agents/agents.conf"
   cp "$root/.agents/prompts/project-grill.md" "$seed/.agents/prompts/project-grill.md"
   cp "$root/.agents/prompts/project-planner.md" "$seed/.agents/prompts/project-planner.md"
   cp "$root/.agents/prompts/requirements-reviewer.md" "$seed/.agents/prompts/requirements-reviewer.md"
@@ -347,6 +351,59 @@ codex_worktree="$tmp/codex-repo-planning-project-bootstrap"
   fail "the run records do not name the role of each planning session"
 grep -Fq -- "--model astra" "$codex_log" ||
   fail "Codex model was not forwarded"
+
+# The Draft reviewer uses another model family than Project Grill (Issue
+# 358): the configured lines of a shared family, also a declared one, are
+# refused before a branch, a worktree, or a session exists. Each session
+# records the family and the selection of its own agent, also when another
+# role was resolved after it.
+expect_draft_family_refused() {
+  local label="$1"
+  local config="$2"
+  local family="$3"
+  shift 3
+  local repo
+
+  repo="$(setup_repo "$label")"
+  printf '%s' "$config" >"$repo/.agents/agents.conf"
+  git -C "$repo" commit -qam "Configure the agents"
+  if (cd "$repo" && printf 'y\n' | PATH="$tmp/bin:$ISOLATED_PATH" MOCK_AGENT_LOG="$tmp/$label.log" \
+    ./scripts/start-planning.sh "$@") >"$tmp/$label.out" 2>&1; then
+    fail "a Draft reviewer of the family of project-grill ran ($label)"
+  fi
+  grep -Fq "the Draft reviewer and project-grill would both use the model family $family" "$tmp/$label.out" ||
+    { cat "$tmp/$label.out" >&2; fail "the refusal does not name the shared family ($label)"; }
+  [[ ! -e "$tmp/$label.log" ]] || fail "an agent was started although the Draft reviewer shares the family ($label)"
+  [[ ! -e "$tmp/$label-repo-planning-project-bootstrap" ]] || fail "a worktree was created although the Draft reviewer shares the family ($label)"
+  ! git -C "$repo" show-ref --verify --quiet refs/heads/planning/project-bootstrap ||
+    fail "a branch was created although the Draft reviewer shares the family ($label)"
+}
+expect_draft_family_refused draft-same-family \
+  $'project-grill: claude fable\nproject-planner: codex astra\nplanning-reviewer: claude model-r\n' anthropic
+expect_draft_family_refused draft-declared-family \
+  $'project-grill: codex astra family=acme\nproject-planner: codex astra\nplanning-reviewer: claude fable family=acme\n' acme
+# --agent and --model select Project Grill but not the Draft reviewer, which
+# keeps its line and is compared with the selected model.
+expect_draft_family_refused draft-override-family \
+  $'project-grill: codex astra\nproject-planner: codex astra\nplanning-reviewer: claude model-r\n' anthropic \
+  --agent claude --model fable
+grep -Fq "project-grill claude fable selected by --agent and --model" "$tmp/draft-override-family.out" ||
+  { cat "$tmp/draft-override-family.out" >&2; fail "the refusal does not say that --agent and --model selected project-grill"; }
+
+families_repo="$(setup_repo draft-families)"
+printf 'project-grill: codex astra family=acme\nproject-planner: codex astra\nplanning-reviewer: claude fable\n' >"$families_repo/.agents/agents.conf"
+git -C "$families_repo" commit -qam "Configure the agents"
+(cd "$families_repo" && printf 'y\n' | PATH="$tmp/bin:$ISOLATED_PATH" MOCK_AGENT_LOG="$tmp/draft-families.log" \
+  ./scripts/start-planning.sh) >"$tmp/draft-families.out" 2>&1 || {
+  cat "$tmp/draft-families.out" >&2
+  fail "a planning whose Draft reviewer has another family than project-grill failed"
+}
+[[ "$(cat "$families_repo"/.agents/run/records/*.jsonl 2>/dev/null |
+  jq -r -s '[.[] | select(.type == "agent-call") | "\(.role):\(.agent):\(.family):\(.selection)"] | join(",")')" == \
+  "project-grill:codex:acme:plain-line,planning-reviewer:claude:anthropic:plain-line,project-planner:codex:openai:plain-line" ]] || {
+  cat "$families_repo"/.agents/run/records/*.jsonl >&2
+  fail "the run records do not hold the family of each planning session's own agent"
+}
 grep -Fq -- "--sandbox workspace-write" "$codex_log" ||
   fail "Codex workspace sandbox was not configured"
 grep -Fqx "Status: Approved" "$codex_worktree/docs/PROJECT_REQUIREMENTS.md" ||
@@ -390,17 +447,25 @@ claude_worktree="$tmp/claude-repo-planning-architecture-refresh"
   fail "Claude did not run exactly two phases"
 grep -Fq -- "--model fable" "$claude_log" ||
   fail "Claude model was not forwarded"
-if grep -Fq -- "--sandbox" "$claude_log"; then
+if grep -Fq -- "--sandbox" <<<"$(grep '^ARGS=' "$claude_log")"; then
   fail "Codex-only flags were forwarded to Claude"
 fi
 if grep -Fq "No such file or directory" "$tmp/claude-success.err"; then
   fail "Claude happy path emitted a missing optional ADR directory error"
 fi
-grep -Fq -- "--tools Read,Glob,Grep" <<<"$(grep '^REVIEW_ARGS=' "$claude_log")" ||
-  fail "the Claude Draft reviewer did not run read-only"
-jq -e '.findings == [] and .decision.choice == "approve"' \
+# --agent and --model do not reach the Draft reviewer (Issue 358): it runs
+# with its own line, read-only.
+grep -Fq -- "--sandbox read-only" <<<"$(grep '^REVIEW_ARGS=' "$claude_log")" ||
+  fail "the Draft reviewer of its own line did not run read-only under --agent claude"
+jq -e '.findings == [] and .decision.choice == "approve" and .reviewer == {agent: "codex", model: "astra"}' \
   "$claude_worktree/.agents/reviews/requirements-architecture-refresh-review-01.json" >/dev/null ||
-  fail "the Claude Draft review was not recorded"
+  fail "the Draft review under --agent claude was not recorded with the reviewer of its own line"
+[[ "$(cat "$claude_repo"/.agents/run/records/*.jsonl 2>/dev/null |
+  jq -r -s '[.[] | select(.type == "agent-call") | "\(.role):\(.agent):\(.family):\(.selection)"] | join(",")')" == \
+  "project-grill:claude:anthropic:command-line,planning-reviewer:codex:draft-review:plain-line,project-planner:claude:anthropic:command-line" ]] || {
+  cat "$claude_repo"/.agents/run/records/*.jsonl >&2
+  fail "the run records do not show the Draft reviewer of its own line under --agent claude"
+}
 
 # The Draft review with findings. The owner sees each with its proposed
 # wording and chooses; every choice is recorded in the review.

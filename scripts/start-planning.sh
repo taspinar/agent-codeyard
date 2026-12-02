@@ -22,7 +22,9 @@ Usage: $0 [name] [--description <file>] [--agent <agent>] [--model <model>]
 
 The agent and model of each phase come from .agents/agents.conf (roles
 project-grill and project-planner, and planning-reviewer for the read-only
-review of the Draft requirements). --agent and --model override all of them.
+review of the Draft requirements). --agent and --model override the writing
+roles, project-grill and project-planner; the Draft reviewer keeps its
+planning-reviewer line and must use another model family than Project Grill.
 
 After Project Grill, a read-only reviewer checks the Draft requirements. You
 see its findings next to the requirements and choose: resume Project Grill
@@ -139,10 +141,14 @@ agent_resolve "$repo_root" project-grill "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL
 grill_agent="$AGENT_PROVIDER"
 grill_model="$AGENT_MODEL"
 grill_role="$AGENT_ROLE"
+grill_family="$AGENT_FAMILY"
+grill_selection="$AGENT_SELECTION"
 agent_resolve "$repo_root" project-planner "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL"
 planner_agent="$AGENT_PROVIDER"
 planner_model="$AGENT_MODEL"
 planner_role="$AGENT_ROLE"
+planner_family="$AGENT_FAMILY"
+planner_selection="$AGENT_SELECTION"
 
 [[ -f "$grill_prompt" ]] || fail "missing Project Grill prompt: $grill_prompt"
 [[ -f "$planner_prompt" ]] || fail "missing project-planner prompt: $planner_prompt"
@@ -152,10 +158,29 @@ planner_role="$AGENT_ROLE"
 draft_review_prompt="$repo_root/.agents/prompts/requirements-reviewer.md"
 draft_review_schema="$repo_root/.agents/schemas/requirements-review.schema.json"
 if [[ "$change_cycle" -eq 0 || "$with_grill" -eq 1 ]]; then
-  agent_resolve "$repo_root" planning-reviewer "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL"
+  # --agent and --model select the writing roles only: the Draft reviewer
+  # always comes from its own line, so that it can differ from the Grill.
+  agent_resolve "$repo_root" planning-reviewer
   reviewer_agent="$AGENT_PROVIDER"
   reviewer_model="$AGENT_MODEL"
   reviewer_role="$AGENT_ROLE"
+  reviewer_family="$AGENT_FAMILY"
+  reviewer_selection="$AGENT_SELECTION"
+  # The Draft reviewer uses another model family (lib/agent.sh,
+  # agent_model_family) than Project Grill, whose Draft it reviews; the
+  # Draft review always reviews the sessions of this run, whose Grill is the
+  # one resolved above, by --agent and --model or by its line. Refused
+  # before anything is created.
+  if [[ "$reviewer_family" == "$grill_family" ]]; then
+    if [[ "$grill_selection" == command-line ]]; then
+      grill_source="selected by --agent and --model"
+      grill_remedy="Select a model of another family with --agent and --model, or configure one for 'planning-reviewer'"
+    else
+      grill_source="by its line in .agents/agents.conf"
+      grill_remedy="Configure a model of another family for 'planning-reviewer' or 'project-grill'"
+    fi
+    fail "the Draft reviewer and project-grill would both use the model family $reviewer_family: the reviewer $reviewer_agent $reviewer_model by its line 'planning-reviewer' in .agents/agents.conf, project-grill $grill_agent $grill_model $grill_source. A reviewing role uses another model family than the role whose work it reviews. $grill_remedy ('family=<name>' declares the family of a model the table does not know)."
+  fi
   [[ -f "$draft_review_prompt" ]] || fail "missing Draft requirements reviewer prompt: $draft_review_prompt"
   [[ -f "$draft_review_schema" ]] || fail "missing Draft requirements review schema: $draft_review_schema"
   review_data_require_jq
@@ -408,8 +433,12 @@ run_agent() {
   echo
 
   # Both roles are resolved before either session; the run records name the
-  # role of this session.
+  # role of this session, and the family and the selection of its agent.
   AGENT_ROLE="$6"
+  AGENT_PROVIDER="$agent"
+  AGENT_MODEL="$model"
+  AGENT_FAMILY="$7"
+  AGENT_SELECTION="$8"
   set +e
   agent_run write "$agent" "$model" "$worktree" "$prompt"
   status=$?
@@ -559,7 +588,7 @@ approve_requirements() {
 # Draft review in its prompt when the owner resumes it with them (grill_findings).
 run_grill() {
   snapshot_forbidden_paths "grill" "$grill_baseline"
-  run_agent "Project Grill" "$grill_prompt" "$grill_agent" "$grill_model" "$1" "$grill_role"
+  run_agent "Project Grill" "$grill_prompt" "$grill_agent" "$grill_model" "$1" "$grill_role" "$grill_family" "$grill_selection"
   require_unchanged_head "Project Grill"
   require_scope_unchanged "grill" "$grill_baseline" "Project Grill"
 
@@ -631,6 +660,10 @@ script validates and stores it."
   echo
   echo "Starting the Draft review with $reviewer_agent ($reviewer_model), read-only..."
   AGENT_ROLE="$reviewer_role"
+  AGENT_PROVIDER="$reviewer_agent"
+  AGENT_MODEL="$reviewer_model"
+  AGENT_FAMILY="$reviewer_family"
+  AGENT_SELECTION="$reviewer_selection"
   (review_run_reviewer "$reviewer_agent" "$reviewer_model" "$worktree" "$prompt" "$scratch/context.md" \
     "$draft_review_schema" "$result" "$scratch" planning_draft_review_errors) ||
     post_creation_fail "the Draft review failed; the requirements were not approved."
@@ -912,7 +945,7 @@ else
 approved requirements. After the session, this script checks the result."
 fi
 
-run_agent "project planning" "$planner_prompt" "$planner_agent" "$planner_model" "$planner_notice" "$planner_role"
+run_agent "project planning" "$planner_prompt" "$planner_agent" "$planner_model" "$planner_notice" "$planner_role" "$planner_family" "$planner_selection"
 require_unchanged_head "project planner"
 
 if [[ "$(requirements_signature)" != "$approved_requirements_signature" ]]; then

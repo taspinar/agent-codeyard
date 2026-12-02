@@ -150,16 +150,23 @@ fi
 codex_roles=""
 claude_roles=""
 opencode_roles=""
-# configured_provider <role> [level]: the provider the role resolves to for
-# a feature of the level, by the line of the level or the plain line; nothing
-# when neither exists.
-configured_provider() {
+# configured_family <role> [level]: the model family the role resolves to
+# for a feature of the level (lib/agent.sh, agent_model_family, or the
+# 'family=<name>' of the line), by the line of the level or the plain line,
+# followed by a space and its provider and model; nothing when neither line
+# exists.
+configured_family() {
   agent_lookup "$root" "$1" "${2:-}"
   if [[ -n "${2:-}" && -n "$AGENT_LEVEL_PROVIDER" ]]; then
-    printf '%s' "$AGENT_LEVEL_PROVIDER"
-  else
-    printf '%s' "$AGENT_CONFIG_PROVIDER"
+    printf '%s %s %s' "$AGENT_LEVEL_FAMILY" "$AGENT_LEVEL_PROVIDER" "$AGENT_LEVEL_MODEL"
+  elif [[ -n "$AGENT_CONFIG_PROVIDER" ]]; then
+    printf '%s %s %s' "$AGENT_CONFIG_FAMILY" "$AGENT_CONFIG_PROVIDER" "$AGENT_CONFIG_MODEL"
   fi
+}
+# same_family_text <reviewing> <reviewed> <family-of-reviewing> <family-of-reviewed>:
+# the pair as a warning names it, when both resolve to one family.
+same_family_text() {
+  printf "roles '%s' and '%s' use the same model family (%s: %s and %s)" "$1" "$2" "${3%% *}" "${3#* }" "${4#* }"
 }
 if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
   if [[ -f "${AGENT_CONFIG_FILE:-$root/.agents/agents.conf}" ]]; then
@@ -186,16 +193,17 @@ if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
       fi
     done
     # A reviewing role and the role whose work it reviews should resolve to
-    # different providers: for the plain lines, and for every level that
-    # either side has a line for.
+    # different model families: for the plain lines, and for every level
+    # that either side has a line for. Two 'unknown' families count as the
+    # same.
     for pair in $AGENT_REVIEW_PAIRS; do
       reviewing="${pair%%:*}"
       reviewed="${pair#*:}"
-      reviewing_provider="$(configured_provider "$reviewing")"
-      reviewed_provider="$(configured_provider "$reviewed")"
-      if [[ -n "$reviewing_provider" && "$reviewing_provider" == "$reviewed_provider" ]]; then
-        warn "roles '$reviewing' and '$reviewed' use the same agent ($reviewing_provider)" \
-          "Use a different provider for a reviewing role than for the role whose work it reviews."
+      reviewing_family="$(configured_family "$reviewing")"
+      reviewed_family="$(configured_family "$reviewed")"
+      if [[ -n "$reviewing_family" && -n "$reviewed_family" && "${reviewing_family%% *}" == "${reviewed_family%% *}" ]]; then
+        warn "$(same_family_text "$reviewing" "$reviewed" "$reviewing_family" "$reviewed_family")" \
+          "Use a model of another family for a reviewing role than for the role whose work it reviews; 'family=<name>' on a line of .agents/agents.conf declares the family of a model that the table of docs/development.md does not know."
       fi
       for level in $AGENT_LEVELS; do
         agent_lookup "$root" "$reviewing" "$level"
@@ -203,11 +211,11 @@ if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
         agent_lookup "$root" "$reviewed" "$level"
         pair_levels+="$AGENT_LEVEL_PROVIDER"
         [[ -n "$pair_levels" ]] || continue
-        reviewing_provider="$(configured_provider "$reviewing" "$level")"
-        reviewed_provider="$(configured_provider "$reviewed" "$level")"
-        if [[ -n "$reviewing_provider" && "$reviewing_provider" == "$reviewed_provider" ]]; then
-          warn "roles '$reviewing' and '$reviewed' use the same agent ($reviewing_provider) for a $level-risk feature" \
-            "The pair resolved for the level ('<role>@$level', or the plain line) should use different providers."
+        reviewing_family="$(configured_family "$reviewing" "$level")"
+        reviewed_family="$(configured_family "$reviewed" "$level")"
+        if [[ -n "$reviewing_family" && -n "$reviewed_family" && "${reviewing_family%% *}" == "${reviewed_family%% *}" ]]; then
+          warn "$(same_family_text "$reviewing" "$reviewed" "$reviewing_family" "$reviewed_family") for a $level-risk feature" \
+            "The pair resolved for the level ('<role>@$level', or the plain line) should use models of different families."
         fi
       done
     done

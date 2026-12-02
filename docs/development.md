@@ -1575,7 +1575,7 @@ When each runs, in a project unless the row says otherwise:
 per line:
 
 ```text
-<role>: <provider> <model>
+<role>: <provider> <model> [family=<name>]
 ```
 
 | Role | Used by |
@@ -1590,10 +1590,47 @@ per line:
 | `assessor` | `assess-repository.sh` (read-only) |
 | `supervisor` | `supervise.sh`, which `queue.sh run` calls (read-only; optional, see "The supervisor") |
 
-Supported providers are `codex` and `claude`. Set each model to one your
-account supports, and use a different provider for a reviewing role than for
-the role whose work it reviews: `review-feature.sh` refuses to start a
-reviewer that resolves to the implementer's provider (see "Per risk level").
+Supported providers are `codex`, `claude`, and `opencode` (for the
+read-only roles; its model names its backend, `ollama/qwen3-coder:30b`). Set
+each model to one your account supports, and use a model of another **model
+family** for a reviewing role than for the role whose work it reviews:
+`review-feature.sh` refuses to start a reviewer that resolves to the
+implementer's family (see "Per risk level").
+
+**Model family.** Independence of a review means a different model family:
+which vendor trained the model, whatever CLI runs it. A different CLI is not
+enough, since opencode can run an Anthropic model, and two opencode roles can
+run models of different vendors. `agent_model_family` in
+`scripts/lib/agent.sh` derives the family of a line from its provider and
+model, from two tables in that one place:
+
+| Provider and model | Family |
+|---|---|
+| `claude <model>` | `anthropic` |
+| `codex <model>` | `openai` |
+| `opencode <backend>/<model>`, a backend of one vendor | the backend's: `anthropic`, `openai` (also `azure`), `google` (also `google-vertex`), `mistral`, `deepseek`, `xai` |
+| `opencode <backend>/<vendor>/<model>` (a router such as `openrouter`) | the vendor's, when it is one of the backends above |
+| `opencode <backend>/<model>`, any other backend (`ollama`, `lmstudio`, ...) | by the start of the model's name, in any case: `claude` → `anthropic`; `gpt-oss`, `gpt`, `codex`, `o1`, `o3`, `o4` → `openai`; `qwen` → `qwen`; `codestral`, `devstral`, `magistral`, `ministral`, `mistral`, `mixtral` → `mistral`; `codellama`, `llama` → `meta`; `gemini`, `gemma` → `google`; `deepseek` → `deepseek`; `phi` → `microsoft`; `grok` → `xai`; `kimi` → `moonshot`; `glm` → `zhipu`; `granite` → `ibm` |
+| anything else | `unknown` |
+
+Two roles of the family `unknown` count as one family, so such a pair is
+refused like two Anthropic models. A line declares the family of its model
+with a third field, `family=<name>` (lower-case letters, digits, and `-`;
+`family=unknown` is refused), which takes the place of the table for that
+line:
+
+```text
+reviewer: opencode ollama/house-coder:14b family=acme
+```
+
+Declare only what you know: the declaration is the owner's statement about
+the model, and the check trusts it. A family that the line declares counts
+for the provider and the model of that line; `--agent` and `--model` on the
+command line give a model whose family comes from the table. The run records
+store the family of every agent call (`family`, "Run records"); a record of
+an earlier version without it counts with the family that the table gives
+its provider and model, which for `claude` and `codex` is the one of the
+provider.
 
 Every workflow script accepts `--agent <agent>` and `--model <model>` to
 override the configuration for one run. Overriding the provider requires a
@@ -1642,22 +1679,28 @@ reported with its line, on any line of the file, also one of a role that the
 script does not start; a CLI that only a level line needs is required; and
 every script refuses such a file before it resolves a role. It also warns
 when a reviewing role and the role whose work it reviews resolve to the same
-provider, for the plain lines and for every level that either side has a
-line for, and when a role that never runs with a level (the planning roles
-and the analyst) has a level line. The reviewer's independence is enforced
-where the reviewer starts: `review-feature.sh` takes the implementer's
-provider from the run records of the feature ("Run records"), which hold
-every session of the implementer with the provider it ran with, also a
-session that `--agent` on the command line gave another provider than the
-configuration (each run counted once, from its run file), and refuses, before it calls any
-agent, a reviewer that resolves to a provider the implementer ran with.
-Without a recorded session
-(a project that keeps no run records, or work done by hand) it resolves the
-implementer's provider for the same level (`implementer@<level>`, or the
-plain line) and refuses a reviewer that resolves to that provider. `--agent`
-and `--model` on the command line can make the pair differ for one run, but
-never make the reviewer equal to a provider that implemented: an implementer
-that ran with both providers leaves no independent reviewer.
+model family ("Model family" above), naming the family and both models, for
+the plain lines and for every level that either side has a line for, and
+when a role that never runs with a level (the planning roles and the
+analyst) has a level line. The reviewer's independence is enforced where
+the reviewer starts: `review-feature.sh` takes the implementer's model
+family from the run records of the feature ("Run records"), which hold
+every session of the implementer with the provider, the model, and the
+family it ran with, also a session that `--agent` on the command line gave
+another provider than the configuration (each run counted once, from its
+run file), and refuses, before it calls any agent, a reviewer that resolves
+to a family the implementer ran with. Without a recorded session (a project
+that keeps no run records, or work done by hand) it resolves the
+implementer's family for the same level (`implementer@<level>`, or the
+plain line) and refuses a reviewer of that family. `--agent` and `--model`
+on the command line can make the pair differ for one run, but never make
+the reviewer equal to a family that implemented: an implementer that ran
+with models of both families leaves no independent reviewer. `supervise.sh
+screenshots`, where the supervisor judges the implementer's work, refuses
+the implementer's family the same way. `review-planning.sh` refuses a
+planning reviewer of a family that `project-grill` or `project-planner` ran
+with in the planning ("Planning review"), and `start-planning.sh` a Draft
+reviewer whose line shares the family of the line of `project-grill`.
 
 **The shipped configuration.** The template's own `.agents/agents.conf`
 gives the writing roles of a feature to Claude at every level, `claude opus`
@@ -1914,7 +1957,11 @@ non-regular file fails before a branch or worktree is created.
 
 Project Grill uses role `project-grill`, the Draft review role
 `planning-reviewer`, and the planning session role `project-planner`;
-`--agent` and `--model` override all three. The optional name
+`--agent` and `--model` override the two writing roles, `project-grill` and
+`project-planner`. The Draft reviewer always keeps its `planning-reviewer`
+line, and the script refuses to start, before it creates a branch or a
+worktree, when that line shares the model family of Project Grill as the
+override or the `project-grill` line selects it. The optional name
 defaults to `project-bootstrap`. A custom planning cycle such as:
 
 ```bash
@@ -2037,7 +2084,19 @@ planning worktree:
 ```
 
 It uses role `planning-reviewer` with the `read-only` profile; configure a
-different provider than for `project-planner`. The reviewed file set is the
+model of another model family than for `project-grill` and `project-planner`
+("Model family" under "Configuring agents"). The script refuses to start,
+before any agent is called, when the reviewer it resolves (also with
+`--agent` and `--model`) shares a family that either role ran with in this
+planning: the run records of the planning's name hold the family of each
+session of `start-planning.sh` and `revise-planning.sh`, also of one whose
+model `--agent` and `--model` chose. A role without a recorded session (no
+records kept) counts with the family of its line in `.agents/agents.conf`.
+`doctor.sh` warns about such a configuration beforehand. `start-planning.sh`
+refuses, before it creates a branch, a Draft reviewer whose line in
+`.agents/agents.conf` shares the family of Project Grill: of its line, or of
+the model `--agent` and `--model` select, which there apply to the writing
+roles only. The reviewed file set is the
 planning documents: `docs/PROJECT_DESCRIPTION.md` when present,
 `docs/PROJECT_REQUIREMENTS.md`, `docs/architecture.md`, `docs/roadmap.md`, and
 the ADRs in `docs/decisions/`. The script supplies their contents and their
@@ -5125,7 +5184,7 @@ a record would otherwise be committed; `sync-template.sh` brings the rules.
 | `run-start` | `kind` (`feature` or `planning`), `subject` (the Issue or the name of the planning), `command`, `seq` (the number of the run within its subject, which orders runs that start in the same second; claimed with a link in `.agents/run/records/.sequence/`, `null` when it could not be claimed), `previous` (the run before it of the same subject), `repository` (owner/name), `versions` (the template commit, a hash of the prompts and of `agents.conf`) |
 | `run-end` | `status`: the exit status; 130 when the run was interrupted. For a status other than 0 also `step` and `reason`: those of the last `stop` of the run, so a failed run always says where and why it ended. A run without an end was killed and is incomplete, and a start without its end shows what was going on |
 | `stop` | `step` and `reason`: where a workflow script stops and the text it tells you. The `step` is the script (`finish-feature.sh`), or for `run-feature.sh` the step of the run (`implementation`, `commit`, ...). A command that fails under `set -e` records `unexpected exit` with the command and its line; a run that ends without a stop gets `exited with status <n> without a recorded reason`, an interruption `interrupted`. The experience record (`derived.stop`) and the Runs table of `report-runs.sh` show them |
-| `agent-start`, `agent-call` | an agent call begins (`id`, `role`, `profile`, `agent`, `model`, and `level` and `selection`: the risk level of the feature that selected the agent, `null` for a planning or an analysis, and where the selection came from, `command-line`, `level-line`, or `plain-line`; see "Configuring agents") and ends (the same, with `status`, `seconds`, `usage`) |
+| `agent-start`, `agent-call` | an agent call begins (`id`, `role`, `profile`, `agent`, `model`, and `level` and `selection`: the risk level of the feature that selected the agent, `null` for a planning or an analysis, and where the selection came from, `command-line`, `level-line`, or `plain-line`, and `family`: the model family of the agent, absent in a record written before it was stored; see "Configuring agents") and ends (the same, with `status`, `seconds`, `usage`) |
 | `verification-start`, `verification` | a verification begins (`id`, `groups`: always `all`, since a partial run with `--only` is not recorded) and ends (with `status`, `seconds`, `reused`: a recorded pass stood in for the run, and `budgets`: the budget checks of the run, each with `name`, `status` `exceeded` or `within`, `exit`, and `output`, and the target for the duration of a file's checks that the run exceeded, named `duration of <file>` with `exit` null; an empty list without one, and the recorded results for a reused pass; `checks`: the duration of every check that ran, each with `name`, `config` (the file that declares it), `seconds`, and `result` `pass`, `fail`, or `budget`; an empty list for a reused pass; `origin`: who started the verification, `orchestrator`, `script`, `agent-session`, or `manual`; `trusted`: whether its pass counts as evidence under the trust contract, see "Recorded verification": a pass that a workflow script ran itself, or a reused one whose tree is in `VERIFY_TRUSTED_TREES`) |
 | `step-start`, `step` | a step of `run-feature.sh` begins (`id`, `name`) and ends (with `status` and `seconds`) |
 | `wait-start`, `wait` | the pause before a step is tried again: the `planned` seconds, and the `seconds` it really took |

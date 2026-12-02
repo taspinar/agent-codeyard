@@ -215,6 +215,35 @@ cp "$records_repo/.agents/run/records/run-g.jsonl" "$records_repo/.agents/record
   fail "a run that both hold was not read from its file alone: $(feature_records records_feature_events 9 length) events"
 [[ "$(highest_level 9)" == "high" ]] || fail "the highest level is not the one of the run file: '$(highest_level 9)'"
 
+# The model family of a provider and model (Issue 358): the CLI for claude
+# and codex, the backend of opencode, or the model's name for a backend that
+# serves several vendors; 'unknown' for anything else.
+family_of() {
+  (
+    source "$source_root/scripts/lib/agent.sh"
+    agent_model_family "$1" "$2"
+  )
+}
+while read -r provider model expected; do
+  [[ "$(family_of "$provider" "$model")" == "$expected" ]] ||
+    fail "the model family of $provider $model is '$(family_of "$provider" "$model")', not '$expected'"
+done <<'FAMILIES'
+claude opus anthropic
+codex gpt-6-luna openai
+opencode anthropic/claude-sonnet-4 anthropic
+opencode openai/gpt-5 openai
+opencode google/gemini-2.5-pro google
+opencode ollama/qwen3-coder:30b qwen
+opencode ollama/gpt-oss:20b openai
+opencode lmstudio/devstral-small-2507 mistral
+opencode ollama/Mistral-Small mistral
+opencode ollama/llama3.1:8b meta
+opencode openrouter/anthropic/claude-opus-4 anthropic
+opencode openrouter/qwen/qwen3-coder qwen
+opencode ollama/house-model unknown
+opencode anthropic unknown
+FAMILIES
+
 # --- doctor.sh --------------------------------------------------------------
 
 # A bin directory with fake tools, as tests/doctor-test.sh builds it: git and
@@ -283,17 +312,48 @@ bin="$(make_bin both git gh jq codex claude)"
 write_config "implementer: codex sonnet" "implementer@high: claude fable" "reviewer: claude model-r"
 run_doctor "$bin" || { cat "$tmp/doctor.log" >&2; fail "a valid configuration with a level line failed doctor"; }
 grep -Eq '^OK +agent configuration is valid' "$tmp/doctor.log" || fail "the level line was not accepted as valid"
-grep -Fq "roles 'reviewer' and 'implementer' use the same agent (claude) for a high-risk feature" "$tmp/doctor.log" ||
+grep -Fq "roles 'reviewer' and 'implementer' use the same model family (anthropic: claude model-r and claude fable) for a high-risk feature" "$tmp/doctor.log" ||
   fail "the reviewing pair resolved for the level was not checked: $(cat "$tmp/doctor.log")"
-if grep -Fq "use the same agent (codex)" "$tmp/doctor.log"; then fail "the plain pair, which differs, was reported"; fi
+if grep -Fq "use the same model family (openai" "$tmp/doctor.log"; then fail "the plain pair, which differs, was reported"; fi
 if grep -Fq "for a medium-risk feature" "$tmp/doctor.log"; then fail "a level without a line was reported on its own"; fi
 
 # The plain pair with the same provider is reported too, and a pair that a
 # level line makes different is not reported for that level.
 write_config "implementer: codex sonnet" "implementer@high: claude fable" "reviewer: codex model-r" "reviewer@high: codex model-rh"
 run_doctor "$bin" || fail "a configuration with the same plain providers failed doctor"
-grep -Fq "roles 'reviewer' and 'implementer' use the same agent (codex)" "$tmp/doctor.log" || fail "the same plain providers were not reported"
+grep -Fq "roles 'reviewer' and 'implementer' use the same model family (openai: codex model-r and codex sonnet)" "$tmp/doctor.log" || fail "the same plain providers were not reported"
 if grep -Fq "for a high-risk feature" "$tmp/doctor.log"; then fail "a pair that differs at high was reported for high"; fi
+
+# Independence is by model family (Issue 358), not by CLI: an opencode
+# reviewer with an Anthropic model shares the family of a Claude Code
+# implementer, one with a Qwen model on ollama does not. Two models of an
+# unknown family count as one family, unless a line declares its family
+# with 'family=<name>'.
+family_bin="$(make_bin family git gh jq codex claude)"
+printf '#!%s\necho "opencode v2.4.3"\n' "$bash_path" >"$family_bin/opencode"
+chmod +x "$family_bin/opencode"
+write_config "implementer: claude opus" "reviewer: opencode anthropic/claude-sonnet-4"
+run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "an opencode reviewer with an Anthropic model failed doctor"; }
+grep -Eq "^WARNING +roles 'reviewer' and 'implementer' use the same model family \(anthropic: opencode anthropic/claude-sonnet-4 and claude opus\)" "$tmp/doctor.log" ||
+  fail "an opencode reviewer with an Anthropic model of a Claude implementer was not warned about: $(cat "$tmp/doctor.log")"
+write_config "implementer: claude opus" "reviewer: opencode ollama/qwen3-coder:30b"
+run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "an opencode reviewer with a Qwen model failed doctor"; }
+if grep -Fq "use the same model family" "$tmp/doctor.log"; then fail "a Qwen reviewer of a Claude implementer was warned about: $(cat "$tmp/doctor.log")"; fi
+write_config "implementer: opencode ollama/house-a" "reviewer: opencode ollama/house-b"
+run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "two models of an unknown family failed doctor"; }
+grep -Fq "roles 'reviewer' and 'implementer' use the same model family (unknown: opencode ollama/house-b and opencode ollama/house-a)" "$tmp/doctor.log" ||
+  fail "two models of an unknown family were not warned about: $(cat "$tmp/doctor.log")"
+write_config "implementer: opencode ollama/house-a family=acme" "reviewer: opencode ollama/house-b"
+run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "a declared family failed doctor"; }
+if grep -Fq "use the same model family" "$tmp/doctor.log"; then fail "a pair of which one side declares its family was warned about: $(cat "$tmp/doctor.log")"; fi
+write_config "implementer: claude opus" "reviewer: opencode ollama/house-b family=anthropic"
+run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "a declared family of a reviewer failed doctor"; }
+grep -Fq "use the same model family (anthropic: opencode ollama/house-b and claude opus)" "$tmp/doctor.log" ||
+  fail "a reviewer that declares the implementer's family was not warned about: $(cat "$tmp/doctor.log")"
+for bad in "family=" "family=unknown" "vendor=acme" "family=Acme"; do
+  write_config "implementer: claude opus" "reviewer: opencode ollama/house-b $bad"
+  if run_doctor "$family_bin"; then fail "a third field '$bad' passed doctor"; fi
+done
 
 # An unknown level fails, like a malformed plain line.
 write_config "implementer: codex sonnet" "implementer@critical: claude fable"
@@ -381,7 +441,7 @@ expect_resolved "claude opus none plain-line" implementer
 expect_resolved "codex gpt-6-luna none plain-line" reviewer
 run_doctor "$bin" || { cat "$tmp/doctor.log" >&2; fail "the shipped configuration failed doctor"; }
 grep -Eq '^OK +agent configuration is valid' "$tmp/doctor.log" || fail "the shipped configuration was not accepted as valid"
-if grep -Fq "use the same agent" "$tmp/doctor.log"; then fail "the shipped configuration pairs the same provider: $(grep -F 'use the same agent' "$tmp/doctor.log")"; fi
+if grep -Fq "use the same model family" "$tmp/doctor.log"; then fail "the shipped configuration pairs the same model family: $(grep -F 'use the same model family' "$tmp/doctor.log")"; fi
 if grep -Fq "that never applies" "$tmp/doctor.log"; then fail "the shipped configuration has a level line that never applies: $(grep -F 'that never applies' "$tmp/doctor.log")"; fi
 unset AGENT_CONFIG_FILE
 
@@ -796,14 +856,14 @@ run_review() {
 printf 'implementer: claude sonnet\nimplementer@high: codex model-ih\nreviewer: claude model-r\nreviewer@high: codex model-rh\n' >"$repo_review/.agents/agents.conf"
 : >"$repo_review.log"
 if run_review; then fail "a review whose reviewer and implementer resolve to codex at high started"; fi
-grep -Fq "the reviewer and the implementer would both use codex for this high-risk feature" "$repo_review.out" ||
+grep -Fq "the reviewer and the implementer would both use the model family openai for this high-risk feature" "$repo_review.out" ||
   fail "the refusal does not name the pair: $(cat "$repo_review.out")"
-grep -Fq "the implementer by the line 'implementer@high'" "$repo_review.out" || fail "the refusal does not name the implementer's line: $(cat "$repo_review.out")"
+grep -Fq "the implementer codex model-ih by the line 'implementer@high'" "$repo_review.out" || fail "the refusal does not name the implementer's line: $(cat "$repo_review.out")"
 [[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although it uses the implementer's provider: $(cat "$repo_review.log")"
 [[ ! -e "$repo_review/.agents/reviews/feature-7-login-review-02.json" ]] || fail "a refused review wrote an artifact"
 printf 'implementer: codex sonnet\nreviewer: codex model-r\n' >"$repo_review/.agents/agents.conf"
 if run_review; then fail "a review whose plain lines both name codex started"; fi
-grep -Fq "the implementer by the line 'implementer' of .agents/agents.conf" "$repo_review.out" || fail "the plain pair was not refused: $(cat "$repo_review.out")"
+grep -Fq "the implementer codex sonnet by the line 'implementer' of .agents/agents.conf" "$repo_review.out" || fail "the plain pair was not refused: $(cat "$repo_review.out")"
 [[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although the plain lines use one provider"
 run_review --agent claude --model model-cli || { cat "$repo_review.out" >&2; fail "a reviewer that --agent makes different was refused"; }
 started "$repo_review" claude model-cli "the review with another provider from the command line"
@@ -837,9 +897,9 @@ session run-i2 7 claude run-start agent-start >"$repo_review/.agents/run/records
 session run-o1 8 codex run-start agent-start agent-call >"$repo_review/.agents/run/records/run-o1.jsonl"
 : >"$repo_review.log"
 if run_review; then fail "a review started although the implementer ran with the reviewer's provider"; fi
-grep -Fq "the reviewer would use claude, the provider the implementer ran with for this feature" "$repo_review.out" ||
+grep -Fq "the reviewer would use claude model-r of the model family anthropic, the family the implementer ran with for this feature" "$repo_review.out" ||
   fail "the refusal does not name the recorded provider: $(cat "$repo_review.out")"
-grep -Fq "hold 2 sessions of the implementer with claude" "$repo_review.out" || fail "the refusal does not count the sessions: $(cat "$repo_review.out")"
+grep -Fq "hold 2 sessions of the implementer with the model family anthropic (claude model-x)" "$repo_review.out" || fail "the refusal does not count the sessions: $(cat "$repo_review.out")"
 [[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although the implementer ran with its provider: $(cat "$repo_review.log")"
 [[ ! -e "$repo_review/.agents/reviews/feature-7-login-review-03.json" ]] || fail "a review refused for the recorded provider wrote an artifact"
 if run_review --agent claude --model model-cli; then fail "--agent concealed that the implementer ran with the reviewer's provider"; fi
@@ -856,7 +916,7 @@ mkdir -p "$repo_review/.agents/records"
 cat "$repo_review/.agents/run/records/run-i1.jsonl" "$repo_review/.agents/run/records/run-i2.jsonl" >"$repo_review/.agents/records/feature-7.jsonl"
 : >"$repo_review.log"
 if run_review; then fail "a review started although the implementer ran with the reviewer's provider (consolidated records)"; fi
-grep -Fq "hold 2 sessions of the implementer with claude" "$repo_review.out" ||
+grep -Fq "hold 2 sessions of the implementer with the model family anthropic" "$repo_review.out" ||
   fail "the sessions were not counted once after the consolidation: $(grep -Fo 'hold [0-9]* sessions' "$repo_review.out")"
 [[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although the implementer ran with its provider (consolidated records)"
 
@@ -878,6 +938,71 @@ refused_review() {
 refused_review "triage@low: copilot nope" "unsupported agent 'copilot' for role 'triage@low' on line 3 of" "a level line of the triage names an unsupported provider"
 refused_review "triage@low: claude --fallback" "for role 'triage@low' on line 3 of" "a level line of the triage names an invalid model"
 refused_review "triage@low: codex fable" "unsupported agent/model combination: codex + fable for role 'triage@low' on line 3 of" "a level line of the triage names a refused combination"
+
+# The review compares model families (Issue 358). Without a recorded
+# session of the implementer the configured pair decides: an opencode
+# reviewer with an Anthropic model of a Claude implementer is refused and
+# the refusal names the shared family; one with a Qwen model on ollama
+# reviews, and its call is recorded with its family. Two models of an
+# unknown family are refused, unless a line declares its family.
+mv "$repo_review/.agents/run/records" "$tmp/review-records"
+rm -rf "$repo_review/.agents/records"
+printf 'implementer: claude opus\nreviewer: opencode anthropic/claude-sonnet-4\n' >"$repo_review/.agents/agents.conf"
+: >"$repo_review.log"
+if run_review; then fail "an opencode reviewer with an Anthropic model of a Claude implementer started"; fi
+grep -Fq "the reviewer and the implementer would both use the model family anthropic for this" "$repo_review.out" &&
+  grep -Fq "the reviewer opencode anthropic/claude-sonnet-4 by" "$repo_review.out" &&
+  grep -Fq "the implementer claude opus by the line 'implementer'" "$repo_review.out" ||
+  fail "the refusal does not name the shared family: $(cat "$repo_review.out")"
+[[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although it shares the implementer's family: $(cat "$repo_review.log")"
+printf 'implementer: claude opus\nreviewer: opencode ollama/qwen3-coder:30b\n' >"$repo_review/.agents/agents.conf"
+run_review || { cat "$repo_review.out" >&2; fail "an opencode reviewer with a Qwen model of a Claude implementer was refused"; }
+started "$repo_review" opencode ollama/qwen3-coder:30b "the review with a Qwen model"
+[[ -f "$repo_review/.agents/reviews/feature-7-login-review-04.json" ]] || fail "the review with a Qwen model wrote no artifact"
+cat "$repo_review"/.agents/run/records/*.jsonl | jq -e -s \
+  'any(.type == "agent-call" and .role == "reviewer" and .agent == "opencode" and .family == "qwen")
+   and any(.type == "agent-start" and .role == "reviewer" and .agent == "opencode" and .family == "qwen")' >/dev/null ||
+  fail "the run records do not hold the family of the reviewer: $(cat "$repo_review"/.agents/run/records/*.jsonl)"
+rm -rf "$repo_review/.agents/run/records"
+printf 'implementer: opencode ollama/house-a\nreviewer: opencode ollama/house-b\n' >"$repo_review/.agents/agents.conf"
+: >"$repo_review.log"
+if run_review; then fail "a review whose reviewer and implementer are both of an unknown family started"; fi
+grep -Fq "would both use the model family unknown" "$repo_review.out" || fail "two unknown families were not refused: $(cat "$repo_review.out")"
+[[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although both families are unknown"
+printf 'implementer: opencode ollama/house-a\nreviewer: opencode ollama/house-b family=acme\n' >"$repo_review/.agents/agents.conf"
+run_review || { cat "$repo_review.out" >&2; fail "a reviewer that declares its family was refused"; }
+[[ -f "$repo_review/.agents/reviews/feature-7-login-review-05.json" ]] || fail "the review with a declared family wrote no artifact"
+cat "$repo_review"/.agents/run/records/*.jsonl | jq -e -s 'any(.type == "agent-call" and .role == "reviewer" and .family == "acme")' >/dev/null ||
+  fail "the run records do not hold the declared family of the reviewer"
+
+# A run record of an earlier version holds no family: an implementer
+# session of opencode with an Anthropic model counts as the family
+# anthropic, and the refusal names it. A record with a family is read by
+# its family, also one that the model would not give: a reviewer that
+# declares it is refused, one of another family reviews.
+rm -rf "$repo_review/.agents/run/records"
+mkdir -p "$repo_review/.agents/run/records"
+{
+  printf '{"schema": "run-record/v1", "run": "run-old", "type": "run-start", "kind": "feature", "subject": "7", "command": "start-feature.sh"}\n'
+  printf '{"schema": "run-record/v1", "run": "run-old", "type": "agent-call", "id": "old-call", "role": "implementer", "agent": "opencode", "model": "openrouter/anthropic/claude-x", "status": 0, "seconds": 1, "level": "high", "selection": "command-line"}\n'
+} >"$repo_review/.agents/run/records/run-old.jsonl"
+printf 'implementer: codex sonnet\nreviewer: claude model-r\n' >"$repo_review/.agents/agents.conf"
+: >"$repo_review.log"
+if run_review; then fail "a review started although an old record shows the implementer ran with an Anthropic model"; fi
+grep -Fq "hold 1 session of the implementer with the model family anthropic (opencode openrouter/anthropic/claude-x)" "$repo_review.out" ||
+  fail "the old record did not feed the check: $(cat "$repo_review.out")"
+[[ ! -s "$repo_review.log" ]] || fail "the reviewer was called although an old record shows the implementer's family"
+{
+  printf '{"schema": "run-record/v1", "run": "run-new", "type": "run-start", "kind": "feature", "subject": "7", "command": "start-feature.sh"}\n'
+  printf '{"schema": "run-record/v1", "run": "run-new", "type": "agent-call", "id": "new-call", "role": "implementer", "agent": "opencode", "model": "ollama/house-a", "family": "acme", "status": 0, "seconds": 1, "level": "high", "selection": "plain-line"}\n'
+} >"$repo_review/.agents/run/records/run-old.jsonl"
+printf 'implementer: codex sonnet\nreviewer: opencode ollama/house-b family=acme\n' >"$repo_review/.agents/agents.conf"
+if run_review; then fail "a reviewer of the family that the record holds started"; fi
+grep -Fq "the reviewer would use opencode ollama/house-b of the model family acme" "$repo_review.out" ||
+  fail "the recorded family was not compared: $(cat "$repo_review.out")"
+run_review --agent claude --model model-cli || { cat "$repo_review.out" >&2; fail "a reviewer of another family than the recorded one was refused"; }
+rm -rf "$repo_review/.agents/run/records"
+mv "$tmp/review-records" "$repo_review/.agents/run/records"
 
 # review-feature.sh classifies the feature once per call (#432), and
 # decides both levels from it: the agent with the latest review, as
