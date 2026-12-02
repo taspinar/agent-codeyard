@@ -72,7 +72,8 @@ AGENT_OPENCODE_READ_ONLY_CONFIG='{
 # finding, searching, and editing files are allowed; shell commands and web
 # access ask, as does any other tool, opencode's 'execute' and 'subagent'
 # among them, and an edit outside the project ('external_directory'). The
-# last matching rule wins. agent_opencode_write adds the session's model.
+# last matching rule wins. agent_opencode_write adds the session's model and
+# the agent that carries it.
 AGENT_OPENCODE_WRITE_PERMISSIONS='[
   { "action": "*", "resource": "*", "effect": "ask" },
   { "action": "read", "resource": "*", "effect": "allow" },
@@ -653,6 +654,8 @@ agent_session_notice() {
       echo "- opencode edits files in the worktree without asking. It asks your"
       echo "  permission before it runs a shell command, before it uses the web, and"
       echo "  before any other tool. It has no sandbox: what you allow runs unchecked."
+      echo "- It starts with the agent codeyard-..., which runs the model of"
+      echo "  .agents/agents.conf. Keep that agent and its model for this session."
       echo "- When the agent says it is done, quit opencode (/exit). This script then continues."
       ;;
   esac
@@ -1259,9 +1262,17 @@ agent_opencode_own_config() {
 # access, and any other tool. --standalone runs a private server, which reads
 # that configuration, instead of a background service that another session
 # may have started with its own. The interface has no option for the model
-# or the directory: the model is in the configuration, and the session
-# starts in the work directory. The role prompt is given with --prompt, as
-# Claude Code and Codex get it on their command line. A work directory with
+# or the directory (opencode v2.4.3 has --model only for 'opencode run'), so
+# the session starts in the work directory and the model is chosen through
+# the agent the interface starts with: the configuration defines a primary
+# agent of its own, 'codeyard-<id>' with a name new to every session, whose
+# 'model' is the session's model, and makes it the 'default_agent'. The
+# top-level 'model' alone is not enough: on the owner's real check (Issue
+# 359) the interface ignored it and ran the model last chosen for its
+# built-in agent 'build', of another provider. A name new to every session
+# has no model chosen for it earlier, in this session or another. The
+# top-level 'model' stays, for anything that reads it. The role prompt is
+# given with --prompt, as Claude Code and Codex get it on their command line. A work directory with
 # its own opencode configuration is refused (agent_opencode_own_config).
 # Whatever opencode keeps of the session is under its own data directory, not
 # in the work directory; the checks after the session are those of every
@@ -1271,6 +1282,7 @@ agent_opencode_write() {
   local workdir="$2"
   local prompt="$3"
   local session
+  local agent
   local status=0
 
   command -v jq >/dev/null 2>&1 || agent_fail "jq is required for an opencode session."
@@ -1280,8 +1292,11 @@ agent_opencode_write() {
     echo "Error: could not create the configuration directory of the opencode session." >&2
     return 1
   }
-  jq -n --arg model "$model" --argjson permissions "$AGENT_OPENCODE_WRITE_PERMISSIONS" \
-    '{"$schema": "https://opencode.ai/config.json", model: $model, permissions: $permissions}' \
+  agent="codeyard-${session##*.}"
+  jq -n --arg model "$model" --arg agent "$agent" --argjson permissions "$AGENT_OPENCODE_WRITE_PERMISSIONS" \
+    '{"$schema": "https://opencode.ai/config.json", model: $model, default_agent: $agent,
+      agent: {($agent): {mode: "primary", model: $model, description: "Codeyard step-by-step session with the model of .agents/agents.conf"}},
+      permissions: $permissions}' \
     >"$session/opencode.json" || {
     rm -rf "$session"
     echo "Error: could not write the configuration of the opencode session." >&2

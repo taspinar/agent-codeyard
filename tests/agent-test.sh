@@ -775,15 +775,37 @@ if jq -e . "$tmp/oc.json" >/dev/null 2>&1; then fail "an answer that is not JSON
 # allows reading and editing files, and asks before shell commands, web
 # access, and any other tool (last matching rule wins). It denies nothing:
 # the owner at the keyboard answers.
+# The model: the interface has no --model, and on the owner's real check it
+# ran the model last chosen for its agent 'build' (another provider) over the
+# top-level 'model'. The fake chooses as the owner saw it, with such an earlier
+# choice for 'build': the session starts with an agent of its own that
+# carries the model.
 : >"$MOCK_AGENT_LOG"
 rm -f "$MOCK_AGENT_LOG.config"
-agent_run write opencode ollama/qwen3-coder:30b "$workdir" "the write prompt" >"$tmp/oc.out" 2>"$tmp/oc.err" ||
+MOCK_OPENCODE_BUILD_MODEL=openai/gpt-6-astra \
+  agent_run write opencode ollama/qwen3-coder:30b "$workdir" "the write prompt" >"$tmp/oc.out" 2>"$tmp/oc.err" ||
   fail "an opencode write session failed: $(cat "$tmp/oc.err")"
+grep -Fqx "INTERFACE_MODEL=ollama/qwen3-coder:30b" "$MOCK_AGENT_LOG" ||
+  fail "the opencode interface did not start with the configured model: $(grep '^INTERFACE_' "$MOCK_AGENT_LOG")"
+oc_agent="$(jq -r '.default_agent' "$MOCK_AGENT_LOG.config")"
+[[ "$oc_agent" == codeyard-?* ]] || fail "the opencode write configuration does not start an agent of its own: $oc_agent"
+grep -Fqx "INTERFACE_AGENT=$oc_agent" "$MOCK_AGENT_LOG" || fail "the opencode interface did not start with the session's agent"
+[[ "$(jq -c --arg a "$oc_agent" '.agent[$a] | {mode, model}' "$MOCK_AGENT_LOG.config")" == '{"mode":"primary","model":"ollama/qwen3-coder:30b"}' ]] ||
+  fail "the session's opencode agent is not a primary agent with the model: $(cat "$MOCK_AGENT_LOG.config")"
+[[ "$(jq '.agent | length' "$MOCK_AGENT_LOG.config")" -eq 1 ]] || fail "the opencode write configuration defines other agents"
+# A name new to every session: a model chosen for the agent of an earlier
+# session does not carry over.
+agent_run write opencode ollama/qwen3-coder:30b "$workdir" "the write prompt" >/dev/null 2>&1 ||
+  fail "a second opencode write session failed"
+[[ "$(jq -r '.default_agent' "$MOCK_AGENT_LOG.config")" != "$oc_agent" ]] ||
+  fail "two opencode write sessions started the same agent: $oc_agent"
 grep -Fqx "ARGS=--standalone --prompt the write prompt" "$MOCK_AGENT_LOG" ||
   fail "the opencode write session was not started as the interactive interface with the prompt: $(grep '^ARGS=' "$MOCK_AGENT_LOG")"
 grep -Fqx "PWD=$workdir" "$MOCK_AGENT_LOG" || fail "the opencode write session did not run in the work directory"
 grep -Fq "An interactive opencode session starts now." "$tmp/oc.out" &&
   grep -Fq "It asks your" "$tmp/oc.out" || fail "the opencode write session was not announced with what it asks: $(cat "$tmp/oc.out")"
+grep -Fq "It starts with the agent codeyard-..., which runs the model of" "$tmp/oc.out" ||
+  fail "the opencode write session did not name the agent that carries the model: $(cat "$tmp/oc.out")"
 config_path="$(sed -n 's/^OPENCODE_CONFIG=//p' "$MOCK_AGENT_LOG")"
 [[ -n "$config_path" && "$config_path" != "$workdir"/* ]] || fail "the opencode write configuration is not a file outside the work directory: $config_path"
 [[ ! -e "$config_path" ]] || fail "the configuration of the opencode write session was left behind: $config_path"

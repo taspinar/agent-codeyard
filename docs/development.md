@@ -1593,7 +1593,10 @@ per line:
 Supported providers are `codex`, `claude`, and `opencode` (its model names
 its backend, `ollama/qwen3-coder:30b`). opencode takes the read-only roles,
 and the writing roles step by step: its session edits files in the worktree
-and asks you before a shell command, web access, or any other tool. It has no
+and asks you before a shell command, web access, or any other tool. Its
+interface has no option for the model, so the session's configuration defines
+an agent of its own, `codeyard-<id>`, that carries the configured model and is
+the agent the interface starts with. It has no
 sandbox, so it never runs unattended: `run-feature.sh` stops before its first
 session when the `implementer` or the `triage-implementer`, at any risk level,
 resolves to opencode, and names the line of `agents.conf`. Set

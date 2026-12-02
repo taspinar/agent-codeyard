@@ -539,7 +539,7 @@ repo="$(setup_repo opencode)"
 printf 'implementer: opencode ollama/qwen3-coder:30b\n' >"$repo/.agents/agents.conf"
 git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "opencode implementer"
 git -C "$repo" push -q origin main
-MOCK_WRITE_ACTION="pwd >\"\$MOCK_AGENT_LOG.cwd\"; $(record complete 21)" run_start "$repo" 21 thing || {
+MOCK_OPENCODE_BUILD_MODEL=openai/gpt-6-astra MOCK_WRITE_ACTION="pwd >\"\$MOCK_AGENT_LOG.cwd\"; $(record complete 21)" run_start "$repo" 21 thing || {
   cat "$repo.out" >&2
   fail "starting a feature with an opencode implementer failed"
 }
@@ -549,6 +549,8 @@ grep -Fq "ARGS=--standalone --prompt Read and follow .agents/prompts/implementer
   fail "opencode was not started as the interactive interface with the role prompt: $(grep '^ARGS=' "$repo.log")"
 grep -Fq "GitHub Issue #21" "$repo.log" || fail "the opencode implementer was not given its Issue"
 [[ "$(jq -r '.model' "$repo.log.config")" == "ollama/qwen3-coder:30b" ]] || fail "the opencode configuration does not hold the model"
+grep -Fqx "INTERFACE_MODEL=ollama/qwen3-coder:30b" "$repo.log" ||
+  fail "the opencode interface did not start with the configured model: $(grep '^INTERFACE_' "$repo.log")"
 oc_effect() {
   jq -r --arg action "$1" '[.permissions[] | select(.action == "*" or .action == $action)] | last | .effect' "$repo.log.config"
 }
