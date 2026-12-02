@@ -8,7 +8,10 @@
 - Git
 - GitHub CLI (`gh`), installed and authenticated
 - `jq` 1.6 or later
-- Codex or Claude CLI when that agent is selected
+- Codex or Claude CLI when that agent is selected; opencode
+  (https://opencode.ai, 2.4.3 or newer) is optional and needed only when
+  `.agents/agents.conf` gives it a role (see "Local models" under
+  "Configuring agents"); `doctor.sh` checks it only then
 - For the documentation site of the template (`website/`), which
   `./scripts/verify.sh` builds and checks: Node.js (the version in
   `website/.nvmrc`), and Playwright Chromium with its Linux system
@@ -1791,6 +1794,111 @@ reviewing role is always read-only; a writing role gets `write`, or
 
 A profile that a provider cannot enforce is an error; an agent is never started
 with broader permissions instead.
+
+**Three agents per profile.** What each provider runs, as
+`scripts/lib/agent.sh` starts it (`agent_run`):
+
+| Profile | Claude Code (`claude`) | Codex (`codex`) | opencode (`opencode`) |
+|---|---|---|---|
+| `read-only` | yes: Read, Glob, and Grep only, without user, project, or MCP configuration | yes: read-only sandbox, without `config.toml`, apps, browser use, computer use, or web search | yes: `opencode run --model <model>` with the session configuration below |
+| `write` | yes: edits accepted, a shell command asks you | yes: workspace-write sandbox with network access, asks when a command leaves it | refused (`AGENT_OPENCODE_WRITE_REFUSAL`): its interactive interface does not run the configured model (Issue #359; write support is Issue #562) |
+| `unattended` | yes: `auto` permission mode, no prompts, no MCP configuration | yes: workspace-write sandbox, no prompts, without `config.toml` | refused (`AGENT_OPENCODE_UNATTENDED_REFUSAL`): the reason of `write`, and it has no sandbox that would enforce the profile |
+
+So opencode can take the read-only roles (`reviewer`, `planning-reviewer`,
+`triage`, `analyst`, `assessor`, `supervisor`) and no writing or unattended
+role; `implementer` and `triage-implementer` stay with Claude Code or Codex,
+also in a project that uses local models for the rest.
+
+A read-only opencode session gets a configuration of its own,
+`AGENT_OPENCODE_READ_ONLY_CONFIG`, which `agent_opencode_read_only` writes
+to a temporary file outside the work directory and passes with
+`OPENCODE_CONFIG`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" }
+  ]
+}
+```
+
+Every tool is denied, then reading, finding, and searching files are
+allowed; the last matching rule wins. A work directory with an opencode
+configuration of its own (`.opencode/`, `opencode.json`, `opencode.jsonc`)
+is refused, since opencode would read it too. The session configuration
+sets only the permissions: which backend the model's name reaches, and how,
+comes from opencode itself, its defaults and your own opencode
+configuration (such as `~/.config/opencode/opencode.json`), which Codeyard
+does not write or check.
+
+**Choosing a model for a role.** The writing roles (`implementer`,
+`triage-implementer`) need a model that implements a feature and its tests
+in one session; give them the strongest model you can use, and a stronger
+one at `high` ("Per risk level"). A reviewing role needs a model of another
+family than the role it reviews ("Model family"), and one strong enough to
+find what the writer missed: a weak reviewer reports little, which looks like
+a clean review. The `triage` proposes a decision per finding, which you or
+`run-feature.sh` approve; the `analyst`, `assessor`, and `supervisor` only read and
+propose. Start a new provider or model on those read-only roles, read what
+it produces for a few features, and only then let it review the features of
+a higher risk level. The template makes no claim about the quality of a
+particular model for a role; the run records (`report-runs.sh`) show the
+calls, time, and review rounds per model in your own project.
+
+**Local models.** opencode can run a model on your own machine through
+[Ollama](https://ollama.com): a line such as
+
+```text
+triage: opencode ollama/qwen3-coder:30b
+```
+
+asks opencode to use the model `qwen3-coder:30b` of its `ollama` backend.
+That line is what Codeyard asks opencode to use; it is not a guarantee that
+no content leaves the machine. Whether the session stays local depends on
+opencode's own configuration and defaults, such as where your opencode
+configuration points the `ollama` backend (by default it probes
+`http://127.0.0.1:11434`; a `baseURL` can name another host) and whatever
+else opencode does on its own, and on where your Ollama runs. Codeyard
+passes the model with `opencode run --model` and restricts the tools of the
+session; it does not check where the requests go. Check your opencode and
+Ollama configuration yourself when the code must not leave the machine.
+
+Local models are for the read-only roles: opencode takes no writing and no
+unattended role (above), so the implementer and the triage-implementer, and
+with them every unattended run of `run-feature.sh`, need Claude Code or
+Codex. A model of the family `qwen`, `meta`, `google`, or another one than
+the implementer's makes a reviewer of another family ("Model family").
+
+**Ollama settings.** The context length matters most. Ollama's default
+depends on the memory of the GPU (4k tokens below 24 GiB of VRAM, 32k up to
+48 GiB), and its documentation says that "agents, and coding tools should be
+set to at least 64000 tokens"
+([Ollama, Context length](https://docs.ollama.com/context-length)); its
+opencode page says "OpenCode requires a context length of 64k or higher"
+([Ollama, OpenCode](https://docs.ollama.com/integrations/opencode)). Set it
+in the Ollama app's settings, or start the server with
+`OLLAMA_CONTEXT_LENGTH=64000 ollama serve`, and check with `ollama ps` that
+the model runs on the GPU. A larger context needs more memory.
+
+**Hardware.** A model of 20 to 30 billion parameters is the size to start
+with: `qwen3-coder:30b` is a 19 GB download
+([Ollama library](https://ollama.com/library/qwen3-coder)) and `gpt-oss:20b`
+14 GB, which Ollama says runs "on systems with as little as 16GB memory"
+([Ollama library](https://ollama.com/library/gpt-oss)). With a context of
+64k tokens next to it, plan for a Mac with 32 GB of unified memory or a GPU
+with 24 GB of memory. A server without a GPU runs such a model too slowly
+for a review of a feature; the template's guidance, not a measurement.
+
+**Which roles first.** Start with `triage`, whose proposals you approve, and
+the `analyst`; then the `reviewer` of low-risk features
+(`reviewer@low: opencode ollama/...`, "Per risk level"), with the reviewer of
+the higher levels on a cloud model, until the reviews of the local model
+have shown what it finds. Which local model suits which role the template
+does not claim: no source it knows of measures that for this workflow.
 
 **Codex and `.agents/`.** Codex 0.164 and later mount `.agents/`, `.git/`, and
 `.codex/` read-only in the workspace-write sandbox, also inside the worktree

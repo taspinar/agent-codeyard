@@ -56,6 +56,46 @@ The supported tools are Claude Code, Codex, and opencode. opencode takes only th
 
 The reviewer must use a model of a different **model family** than the implementer, at every risk level: that is what makes the review independent. The family is the vendor that trained the model, whatever tool runs it: `claude` is Anthropic, `codex` is OpenAI, and an opencode model such as `ollama/qwen3-coder:30b` is Qwen. So an opencode reviewer with an Anthropic model is no second opinion on Claude Code. `review-feature.sh` refuses to start a reviewer of a family the implementer of the feature ran with, `review-planning.sh` a planning reviewer of a family that `project-grill` or `project-planner` ran with, `start-planning.sh` a Draft reviewer of the family of `project-grill` (its `--agent` and `--model` choose the writing roles only, never the Draft reviewer), and `doctor.sh` warns when a reviewing role and the role it reviews resolve to the same family. Two models the workflow does not know count as one family; a line can name the family of its model with a third field, `reviewer: opencode ollama/house-coder:14b family=acme`. The full table is in the development guide, "Model family".
 
+<a id="three-agents"></a>
+
+## Three agents, three permission profiles
+
+Each step starts its tool with one of three <a href="#configuration/profiles">permission profiles</a>. Not every tool runs every profile:
+
+| Profile | Claude Code | Codex | opencode |
+| --- | --- | --- | --- |
+| **read-only**: reviews, triage, planning review, analysis | Yes | Yes | Yes |
+| **write**: implementing and fixing in your terminal | Yes | Yes | No: its interactive interface does not run the model that `.agents/agents.conf` names ([Issue 562](https://github.com/taspinar/agent-codeyard/issues/562) is write support) |
+| **unattended**: the writing steps of `run-feature.sh` | Yes | Yes | No: the reason of write, and it has no sandbox for a session nobody watches |
+
+So opencode is a third tool for the read-only roles: `reviewer`, `planning-reviewer`, `triage`, `analyst`, `assessor`, and `supervisor`. The `implementer` and the `triage-implementer` stay with Claude Code or Codex, and every unattended run needs one of them.
+
+<a id="choosing"></a>
+
+## Choosing a model for a role
+
+- **The builder and the fixer** do the hardest work: give them the strongest model you can use, and a stronger one for a high-risk feature (<a href="#risk-levels">models per risk level</a>).
+- **The reviewer** needs a model of another family than the builder's, and one strong enough to find what the builder missed: a weak reviewer reports little, which looks like a clean review.
+- **The triage, the analyst, the assessor, and the supervisor** only read and propose; you, or `run-feature.sh` for the triage, decide. They are the place to try a new tool or model first.
+
+Read what a new model produces for a few features before you give it a more demanding role. Codeyard makes no claim about how good a particular model is at a role; `report-runs.sh` shows the calls, the time, and the review rounds per model in your own project.
+
+## Local models
+
+opencode can use a model that runs on your own machine through [Ollama](https://ollama.com), for the read-only roles:
+
+```text
+triage: opencode ollama/qwen3-coder:30b
+```
+
+**Configured is not guaranteed.** The line names the backend Codeyard asks opencode to use. Codeyard does not guarantee that nothing leaves your machine: opencode's own configuration and defaults decide where the `ollama` backend points (by default a local Ollama, unless your opencode configuration names another host) and what else opencode does. Codeyard restricts the session's tools; it does not check where its requests go. When the code must stay on the machine, check your opencode and Ollama configuration yourself.
+
+**Ollama settings.** Set the context length to at least 64k tokens: Ollama's default is 4k to 32k depending on your GPU, and its documentation says coding tools "should be set to at least 64000 tokens" ([Ollama, Context length](https://docs.ollama.com/context-length)) and that "OpenCode requires a context length of 64k or higher" ([Ollama, OpenCode](https://docs.ollama.com/integrations/opencode)). Use the setting in the Ollama app or `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`; a longer context needs more memory.
+
+**Hardware.** Start with a model of 20 to 30 billion parameters: `qwen3-coder:30b` is a 19 GB download ([Ollama library](https://ollama.com/library/qwen3-coder)), and Ollama says `gpt-oss:20b` runs "on systems with as little as 16GB memory" ([Ollama library](https://ollama.com/library/gpt-oss)). With a 64k context next to it, plan for a Mac with 32 GB of unified memory or a GPU with 24 GB. A server without a GPU is too slow for a review of a feature; that is our guidance, not a measurement.
+
+**Which roles first.** Start with the triage, whose proposals are approved before anything happens, and the analyst. Then the reviewer of low-risk features, with a line such as `reviewer@low: opencode ollama/qwen3-coder:30b`, while a cloud model reviews the higher levels. A local model takes no writing role, and runs nothing unattended: those need Claude Code or Codex. A local model also has no per-use cost, only your hardware and its power.
+
 <a id="default-configuration"></a>
 
 ## Shipped configuration

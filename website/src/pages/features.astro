@@ -96,12 +96,12 @@ const old = (name: string) => [name, `${name}-h`, `${name}-t`, `${name}-words`];
       </details>
       <details id="cost">
         <summary id="cost-h">{question.cost}</summary>
-        <p>Codeyard itself is free and open source, under the MIT licence. You pay for the AI models through your own Claude Code and Codex accounts, by subscription or paid API use, with their usage limits. The amount depends on the size of a change, the number of review rounds and the models you choose, so no price per feature can be given.</p>
+        <p>Codeyard itself is free and open source, under the MIT licence. You pay for the AI models through your own Claude Code and Codex accounts, by subscription or paid API use, with their usage limits. The amount depends on the size of a change, the number of review rounds and the models you choose, so no price per feature can be given. A local model, which OpenCode can run through Ollama for review and triage, has no per-use cost, only your hardware; building a feature still uses Claude Code or Codex.</p>
         <p class="needs">The models per role: <a href={href("docs/agent-roles/")}>Agent roles and models</a>.</p>
       </details>
       <details id="data">
         <summary id="data-h">{question.data}</summary>
-        <p>Codeyard runs on your own machine or server; no Codeyard service sits in between. The coding tools send what they read and write, such as your code and the Issue, to their providers, Anthropic for Claude Code and OpenAI for Codex, under those providers' terms. The run records stay on your machine; your requirements, Issues and proposed changes are in your repository on GitHub.</p>
+        <p>Codeyard runs on your own machine or server; no Codeyard service sits in between. The coding tools send what they read and write, such as your code and the Issue, to their providers, Anthropic for Claude Code and OpenAI for Codex, under those providers' terms; OpenCode sends it to the backend its model names, which for a local model is the Ollama server your OpenCode configuration points to. That is the backend Codeyard asks for, not a guarantee that nothing leaves your machine: OpenCode's own configuration and defaults also decide where its requests go, and Codeyard does not check it. The run records stay on your machine; your requirements, Issues and proposed changes are in your repository on GitHub.</p>
         <p class="needs">The detail: <a href={href("docs/configuration-and-security/#data")}>Which data goes where</a>.</p>
       </details>
       <details id="existing">

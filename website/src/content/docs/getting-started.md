@@ -16,6 +16,7 @@ This page is one path, in eight steps, from a GitHub account without the project
 - The [GitHub CLI](https://cli.github.com/), signed in to your account
 - `jq` 1.6 or later
 - Two coding agents whose models come from different model families (the vendor that trained the model, whatever tool runs it). As shipped, Claude Code implements and Codex reviews; `review-feature.sh` refuses a reviewer of the implementer’s model family.
+- Optional: [opencode](https://opencode.ai) 2.4.3 or newer, only if you want it for a read-only role such as review or triage, for example with a local model through Ollama (<a href="#agent-roles/local-models">local models</a>). Nothing needs it otherwise, and `./scripts/doctor.sh` checks it only when `.agents/agents.conf` gives it a role.
 
 **What you should know:** how to work in a terminal, and the basics of Git and GitHub: a commit, a branch, a pull request. If those are new, read <a href="#new-to-agentic-coding">New to agentic coding? Start here</a> first.
 
@@ -134,7 +135,7 @@ implementer@high: claude fable
 reviewer: codex gpt-6-luna
 ```
 
-This is what the template ships: Claude implements, with a stronger model for a high-risk feature, and Codex reviews. A line with `@high` (or `@low`, `@medium`) applies to features of that <a href="#risk-policy/risk">risk level</a>, and the plain line to the others. The file lists every role, including the planner and the planning reviewer; <a href="#agent-roles/shipped-configuration">Agent roles and models</a> explains each one and how to change it. The reviewer must use a different agent than the implementer, at every level.
+This is what the template ships: Claude implements, with a stronger model for a high-risk feature, and Codex reviews. A line with `@high` (or `@low`, `@medium`) applies to features of that <a href="#risk-policy/risk">risk level</a>, and the plain line to the others. The file lists every role, including the planner and the planning reviewer; <a href="#agent-roles/shipped-configuration">Agent roles and models</a> explains each one and how to change it. The reviewer must use a model of another family than the implementer, at every level. opencode can take the read-only roles, such as `triage: opencode ollama/qwen3-coder:30b`, but not the implementer or the triage-implementer (<a href="#agent-roles/three-agents">three agents, three permission profiles</a>).
 
 - **Where:** `my-project`.
 - **Input:** nothing when the shipped models are available to your accounts; otherwise a model your account offers, on the line of its role.
