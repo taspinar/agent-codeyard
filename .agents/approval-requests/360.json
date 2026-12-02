@@ -1,0 +1,18 @@
+{
+  "schema": "approval-request/v1",
+  "content_tree": "6d5fe413ff7b796e2228e7e84e97c35589dbe82f",
+  "commit": {
+    "branch": "feature/360-document-three-agents-and",
+    "parent": "4b2bf0e2bb9c835263f0a2943f5cef242fb1aa42",
+    "base": "4b2bf0e2bb9c835263f0a2943f5cef242fb1aa42"
+  },
+  "review": {
+    "round": 3,
+    "verdict": "PASS",
+    "reviewer": "codex (gpt-6-luna)"
+  },
+  "reasons": [
+    ".agents/agents.conf: the file defines or carries out the workflow and its gate"
+  ],
+  "explanation": "Issue #360: Document three agents and local models with opencode and Ollama (opencode 4 of 4). The merge of this feature needs the owner's approval for the reasons listed; the approval is the owner's review of the pull request on GitHub, bound to the commit by GitHub. This request asks and records; it grants nothing."
+}

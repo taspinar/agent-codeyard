@@ -37,7 +37,21 @@ If an agent cannot enforce a profile, the script stops. It never starts the agen
 
 **opencode is read-only for now:** its interactive interface, which a writing session would need, does not run the model that `.agents/agents.conf` names, so Codeyard cannot guarantee which provider receives your project; it also has no sandbox for an unattended session. The writing roles therefore stay with Claude Code or Codex. `run-feature.sh`, `start-feature.sh`, and `apply-triage.sh` check this before they create a worktree or start any session: when the `implementer` or the `triage-implementer` resolves to opencode at any risk level, they stop and name the role and the line of `.agents/agents.conf`, and `./scripts/doctor.sh` reports such a line as an error. opencode takes the read-only roles, where `opencode run --model` selects the model.
 
-A read-only session is isolated the same way: Codex in its read-only sandbox without your configuration, with apps, browser use, computer use and web search turned off; Claude Code restricted to reading, without your user, project or MCP configuration; opencode with a configuration of its own that denies every tool except reading, finding, and searching files.
+A read-only session is isolated the same way: Codex in its read-only sandbox without your configuration, with apps, browser use, computer use and web search turned off; Claude Code restricted to reading, without your user, project or MCP configuration; opencode with a configuration of its own that denies every tool except reading, finding, and searching files. Codeyard writes that configuration for each session to a temporary file outside your project and hands it to opencode with `OPENCODE_CONFIG`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" }
+  ]
+}
+```
+
+The last matching rule wins: everything is denied, then reading, finding, and searching files are allowed. A project with an opencode configuration of its own (`.opencode/`, `opencode.json`, or `opencode.jsonc`) gets no opencode session, because opencode would read that file too. The configuration sets permissions only; which backend a model reaches comes from opencode and your own opencode configuration (<a href="#data">which data goes where</a>).
 
 **Codex and `.agents/`:** Codex keeps `.agents/` read-only inside its sandbox. A writing Codex session therefore gets exactly the four working directories it has to write opened for it: `.agents/completion/`, `.agents/handoffs/`, `.agents/summaries/`, and `.agents/manual-steps/`. The policies, prompts, schemas, reviews, and the agent configuration stay read-only for the agent. A Codex that does not honour this cannot write its completion record: `start-feature.sh` then reports the Issue as not complete and names the sandbox as the likely cause, with what to do: update Codex, or give the role to Claude.
 
@@ -53,8 +67,19 @@ Codeyard is scripts and files in your repository, and it runs on your machine or
 
 | Where to | What | Through |
 | --- | --- | --- |
-| **The AI provider of each tool**: Anthropic for Claude Code, OpenAI for Codex, and for opencode the backend its model names (such as `ollama/…`, which stays on your machine when Ollama runs there) | The instructions of the step and whatever the agent reads: your code, the Issue with its comments, the project documents | The tool's own connection, under your account and that provider's terms. Which tool does which role is set in <a href="#agent-roles/shipped-configuration">`.agents/agents.conf`</a> |
+| **The AI provider of each tool**: Anthropic for Claude Code, OpenAI for Codex, and for opencode the backend its model names (see below) | The instructions of the step and whatever the agent reads: your code, the Issue with its comments, the project documents | The tool's own connection, under your account and that provider's terms. Which tool does which role is set in <a href="#agent-roles/shipped-configuration">`.agents/agents.conf`</a> |
 | **GitHub** | The commits and branches you push, the pull request with its evidence, and on the Issue the review and triage reports and the follow-up Issues | The `gh` command-line tool and Git, signed in as you |
+
+**Per agent and backend:**
+
+| Agent | Backend | Where your code goes |
+| --- | --- | --- |
+| Claude Code | Anthropic | To Anthropic, under your Claude account |
+| Codex | OpenAI | To OpenAI, under your OpenAI account |
+| opencode | A cloud backend, such as `anthropic/…`, `openai/…`, or `openrouter/…` | To that provider, under the account opencode uses for it |
+| opencode | A local backend, such as `ollama/…` | To the Ollama server that your opencode configuration names, by default one on your machine. This is the backend Codeyard asks for, not a guarantee: opencode's own configuration and defaults also decide what leaves the machine, and Codeyard does not check it |
+
+A local model therefore keeps your code on your machine only when your opencode and Ollama are set up that way; check them yourself when that matters. Local models take the read-only roles only (<a href="#agent-roles/local-models">local models</a>): the builder and every unattended run use Claude Code or Codex, whose providers receive the code they work on.
 
 The run records stay on your machine: durations and tokens, never a prompt, an answer or a transcript. The pull request description shows three run figures of the feature, as numbers (session time, full verifications, lead time); only `publish-feature.sh --summary`, which you turn on yourself, also posts the totals of a feature on its Issue, as numbers. Details in <a href="#technical-reference/records">what is recorded on your machine</a>.
 

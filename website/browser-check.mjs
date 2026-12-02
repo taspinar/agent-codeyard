@@ -279,12 +279,14 @@ try {
         'Build software with AI. Keep control of every change.', 'See how Agent Codeyard works', 'Why not just use Claude Code or Codex?',
         'From running features to overseeing them.', 'Built for developers who want more control over AI-generated software.', 'Give your coding agents a process.',
       ]);
-      // Both roadmap items of overseeing runs are planned work (#390, the owner's correction of 12 November).
-      assert.deepEqual(await page.locator('#oversee .rules li b').allInnerTexts(), ['Coming soon: a supervisor.', 'Coming soon: local models.']);
+      // The supervisor is planned work (#390, the owner's correction of 12 November); local models
+      // are available for read-only roles only (#360, the owner's decision of 2 December).
+      assert.deepEqual(await page.locator('#oversee .rules li b').allInnerTexts(), ['Coming soon: a supervisor.', 'Several AI coding tools, including local models.']);
       const comingSoon = await page.locator('#oversee .rules').innerText();
       assert.match(comingSoon, /Start feature runs as their dependencies are met/);
       assert.match(comingSoon, /OpenCode alongside Claude Code and Codex, with Ollama/);
       assert.match(comingSoon, /read-only roles such as review and triage/);
+      assert.match(comingSoon, /Building stays with Claude Code or Codex/);
       const primary = hero.locator('.actions a.btn');
       assert.equal(await primary.count(), 1);
       assert.equal(await primary.innerText(), 'Watch it work');
