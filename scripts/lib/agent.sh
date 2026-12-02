@@ -67,6 +67,14 @@ AGENT_OPENCODE_READ_ONLY_CONFIG='{
     { "action": "grep", "resource": "*", "effect": "allow" }
   ]
 }'
+# Why opencode runs no session of the profiles 'write' and 'unattended'
+# (Issue 359; write support is the follow-up Issue 562), and what to use
+# instead. On the owner's real checks of opencode 2.4.3, its interactive
+# interface ran the user's default model, of another provider, instead of
+# the model that the session's configuration named; only 'opencode run
+# --model', the read-only route, selects the model.
+AGENT_OPENCODE_WRITE_REFUSAL="agent 'opencode' runs only the read-only roles for now: its interactive interface does not run the model that .agents/agents.conf configures, so Codeyard cannot guarantee which provider receives the project (Issue 359; write support is Issue 562). Use claude or codex for the writing roles (${AGENT_WRITE_ROLES// /, }) and opencode for the read-only roles."
+AGENT_OPENCODE_UNATTENDED_REFUSAL="agent 'opencode' cannot run unattended: its interactive interface does not run the model that .agents/agents.conf configures, so Codeyard cannot guarantee which provider receives the project, and it has no sandbox that would enforce the profile 'unattended' when nobody answers its permission questions (Issue 359). Use claude or codex for the writing and unattended roles (${AGENT_WRITE_ROLES// /, }) and opencode for the read-only roles."
 
 agent_fail() {
   echo "Error: $*" >&2
@@ -266,7 +274,9 @@ agent_family_text() {
 # AGENT_CONFIG_MODEL, and AGENT_CONFIG_FAMILY from the plain line of the
 # role, AGENT_LEVEL_PROVIDER, AGENT_LEVEL_MODEL, and AGENT_LEVEL_FAMILY from
 # its line for <level>, and AGENT_CONFIG_LEVELS
-# to the levels the role has a line for. What has no line, or the whole
+# to the levels the role has a line for. AGENT_CONFIG_LINE and
+# AGENT_LEVEL_LINE hold the number and the text of those two lines, as
+# "<number> ('<line>')", for a message. What has no line, or the whole
 # file, stays empty. The family of a line is the one it declares with a
 # third field 'family=<name>', or else agent_model_family of its provider
 # and model.
@@ -296,6 +306,8 @@ agent_lookup() {
   AGENT_LEVEL_MODEL=""
   AGENT_LEVEL_FAMILY=""
   AGENT_CONFIG_LEVELS=""
+  AGENT_CONFIG_LINE=""
+  AGENT_LEVEL_LINE=""
 
   [[ " $AGENT_ROLES " == *" $role "* ]] || agent_fail "unknown agent role: $role"
   [[ -z "$level" || " $AGENT_LEVELS " == *" $level "* ]] || agent_fail "unknown risk level: $level"
@@ -335,12 +347,14 @@ agent_lookup() {
       AGENT_CONFIG_PROVIDER="$entry_provider"
       AGENT_CONFIG_MODEL="$entry_model"
       AGENT_CONFIG_FAMILY="$entry_family"
+      AGENT_CONFIG_LINE="$line_number ('$line')"
     else
       AGENT_CONFIG_LEVELS+="${AGENT_CONFIG_LEVELS:+ }$entry_level"
       if [[ "$entry_level" == "$level" ]]; then
         AGENT_LEVEL_PROVIDER="$entry_provider"
         AGENT_LEVEL_MODEL="$entry_model"
         AGENT_LEVEL_FAMILY="$entry_family"
+        AGENT_LEVEL_LINE="$line_number ('$line')"
       fi
     fi
   done <"$config"
@@ -425,6 +439,42 @@ agent_version_at_least() {
     fi
   done
   return 0
+}
+
+# agent_refuse_opencode_writers <root> <role>...
+# Fails before any session or worktree when one of the writing roles can
+# resolve to opencode, which runs no session of the profiles 'write' and
+# 'unattended' (AGENT_OPENCODE_WRITE_REFUSAL): by --agent opencode on the
+# command line (AGENT_CLI_PROVIDER), or by a line of the configuration that
+# the role can resolve to at some risk level, so a feature whose level rises
+# later is refused as well. The plain line of a role counts while a level has
+# no line of its own; these roles always run with a risk level. The message
+# names the role and the line. --agent with another provider comes before
+# every line (agent_resolve), so the lines of the role are not what runs and
+# are not checked; --model alone keeps the configured provider and is.
+agent_refuse_opencode_writers() {
+  local root="$1"
+  local role
+  local level
+  local found
+
+  shift
+  for role in "$@"; do
+    [[ "${AGENT_CLI_PROVIDER:-}" != "opencode" ]] ||
+      agent_fail "--agent opencode is given for the role '$role', which writes to the project. $AGENT_OPENCODE_WRITE_REFUSAL"
+    [[ -z "${AGENT_CLI_PROVIDER:-}" ]] || continue
+    for level in $AGENT_LEVELS; do
+      agent_lookup "$root" "$role" "$level"
+      found=""
+      if [[ -n "$AGENT_LEVEL_PROVIDER" ]]; then
+        [[ "$AGENT_LEVEL_PROVIDER" != "opencode" ]] || found="$AGENT_LEVEL_LINE"
+      elif [[ "$AGENT_CONFIG_PROVIDER" == "opencode" ]]; then
+        found="$AGENT_CONFIG_LINE"
+      fi
+      [[ -z "$found" ]] ||
+        agent_fail "the role '$role' writes to the project, and line $found of ${AGENT_CONFIG_FILE:-.agents/agents.conf} gives it to opencode. $AGENT_OPENCODE_WRITE_REFUSAL"
+    done
+  done
 }
 
 # agent_resolve <root> <role> [provider-override] [model-override] [level]
@@ -886,10 +936,14 @@ agent_run_session() {
     *) agent_fail "unknown permission profile '$profile'. Known profiles: write, unattended, read-only." ;;
   esac
 
-  # opencode runs read-only sessions only (Issue 357): it is refused for the
-  # other profiles before anything is said or started.
-  if [[ "$provider" == "opencode" && "$profile" != "read-only" ]]; then
-    agent_fail "agent '$provider' cannot enforce permission profile '$profile'."
+  # opencode runs read-only sessions only (Issues 357 and 359): it is refused
+  # for the other profiles before anything is said or started, with the
+  # reason and the alternatives.
+  if [[ "$provider" == "opencode" ]]; then
+    case "$profile" in
+      write) agent_fail "$AGENT_OPENCODE_WRITE_REFUSAL" ;;
+      unattended) agent_fail "$AGENT_OPENCODE_UNATTENDED_REFUSAL" ;;
+    esac
   fi
 
   if [[ "$profile" != "write" && -z "$output_file" ]]; then

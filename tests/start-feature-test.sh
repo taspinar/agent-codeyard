@@ -530,4 +530,50 @@ if run_start "$repo" 18 thing; then fail "a feature started with a selected vers
 grep -Fq "selects the skill 'plain-labels' at sha256:0000000000000000000000000000000000000000000000000000000000000000, but its files are at sha256:" "$repo.out" ||
   fail "the mismatched version was not reported: $(cat "$repo.out")"
 
+# opencode takes no writing role (Issue 359): an opencode implementer, by the
+# plain line, by --agent, or by a line of one risk level when the feature is
+# resumed, is refused before the worktree and before any session, with the
+# role and the line of .agents/agents.conf.
+repo="$(setup_repo opencode)"
+printf 'implementer: opencode ollama/qwen3-coder:30b\n' >"$repo/.agents/agents.conf"
+git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "opencode implementer"
+git -C "$repo" push -q origin main
+if run_start "$repo" 21 thing; then fail "a feature started with an opencode implementer"; fi
+grep -Fq "the role 'implementer' writes to the project, and line 1 ('implementer: opencode ollama/qwen3-coder:30b') of .agents/agents.conf gives it to opencode." "$repo.out" &&
+  grep -Fq "does not run the model that .agents/agents.conf configures" "$repo.out" ||
+  fail "the opencode implementer was not refused with the role, the line, and the reason: $(cat "$repo.out")"
+[[ ! -e "$repo.log" ]] || fail "a session was started for an opencode implementer: $(cat "$repo.log")"
+[[ ! -e "$tmp/opencode-21-thing" ]] || fail "a worktree was created for an opencode implementer"
+printf 'implementer: codex model-i\n' >"$repo/.agents/agents.conf"
+git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "codex implementer"
+git -C "$repo" push -q origin main
+if run_start "$repo" 21 thing --agent opencode --model ollama/m; then fail "a feature started with --agent opencode"; fi
+grep -Fq -- "--agent opencode is given for the role 'implementer', which writes to the project." "$repo.out" ||
+  fail "--agent opencode was not refused: $(cat "$repo.out")"
+[[ ! -e "$repo.log" && ! -e "$tmp/opencode-21-thing" ]] || fail "a session or a worktree was started for --agent opencode"
+run_start "$repo" 21 thing || { cat "$repo.out" >&2; fail "starting a feature with a codex implementer failed"; }
+rm -f "$repo.log"
+printf 'implementer: codex model-i\nimplementer@high: opencode ollama/m\n' >"$repo/.agents/agents.conf"
+if run_start "$repo" 21 --resume; then fail "a feature resumed with an opencode implementer at one level"; fi
+grep -Fq "the role 'implementer' writes to the project, and line 2 ('implementer@high: opencode ollama/m') of .agents/agents.conf gives it to opencode." "$repo.out" ||
+  fail "the opencode implementer at one level was not refused at the resume: $(cat "$repo.out")"
+[[ ! -e "$repo.log" ]] || fail "a session was started at the resume with an opencode implementer: $(cat "$repo.log")"
+# --agent claude or codex comes before the opencode lines, so the feature
+# starts, and resumes, with that agent.
+printf 'implementer: opencode ollama/m\nimplementer@high: opencode ollama/m\n' >"$repo/.agents/agents.conf"
+run_start "$repo" 21 --resume --agent claude --model model-c || {
+  cat "$repo.out" >&2
+  fail "resuming a feature with --agent claude over an opencode implementer failed"
+}
+grep -Fq -- "--permission-mode acceptEdits --model model-c" "$repo.log" ||
+  fail "the resumed implementer was not claude with its model: $(cat "$repo.log")"
+rm -f "$repo.log"
+git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "opencode implementer again"
+git -C "$repo" push -q origin main
+run_start "$repo" 22 other --agent codex --model model-x || {
+  cat "$repo.out" >&2
+  fail "starting a feature with --agent codex over an opencode implementer failed"
+}
+grep -Fq -- "--model model-x" "$repo.log" || fail "the implementer was not codex with its model: $(cat "$repo.log")"
+
 echo "start-feature tests passed"

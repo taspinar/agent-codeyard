@@ -179,6 +179,12 @@ if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
         claude) claude_roles+=" $role" ;;
         opencode) opencode_roles+=" $role" ;;
       esac
+      # opencode takes no writing role (lib/agent.sh, Issue 359): each line
+      # that gives it one is an error.
+      if [[ "$AGENT_CONFIG_PROVIDER" == "opencode" && " $AGENT_WRITE_ROLES " == *" $role "* ]]; then
+        missing "line $AGENT_CONFIG_LINE of .agents/agents.conf gives the writing role '$role' to opencode" \
+          "$AGENT_OPENCODE_WRITE_REFUSAL"
+      fi
       for level in $role_levels; do
         agent_lookup "$root" "$role" "$level"
         case "$AGENT_LEVEL_PROVIDER" in
@@ -186,6 +192,10 @@ if config_error="$( (agent_lookup "$root" implementer) 2>&1)"; then
           claude) claude_roles+=" $role@$level" ;;
           opencode) opencode_roles+=" $role@$level" ;;
         esac
+        if [[ "$AGENT_LEVEL_PROVIDER" == "opencode" && " $AGENT_WRITE_ROLES " == *" $role "* ]]; then
+          missing "line $AGENT_LEVEL_LINE of .agents/agents.conf gives the writing role '$role' to opencode" \
+            "$AGENT_OPENCODE_WRITE_REFUSAL"
+        fi
       done
       if [[ -n "$role_levels" && " $AGENT_FEATURE_ROLES " != *" $role "* ]]; then
         warn "role '$role' has a line per risk level ($role_levels) that never applies" \

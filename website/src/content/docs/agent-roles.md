@@ -24,8 +24,8 @@ Four words, each for one thing:
 | Word | What it is | Example |
 | --- | --- | --- |
 | **Role** | A job in the workflow | `implementer`, `reviewer` |
-| **Tool** | The coding agent's command-line tool that does the job; the configuration calls it the agent | Claude Code (`claude`) or Codex (`codex`) |
-| **Provider** | The company whose models the tool uses | Anthropic for Claude Code, OpenAI for Codex |
+| **Tool** | The coding agent's command-line tool that does the job; the configuration calls it the agent | Claude Code (`claude`), Codex (`codex`), or opencode (`opencode`) |
+| **Provider** | The company whose models the tool uses | Anthropic for Claude Code, OpenAI for Codex; for opencode the backend its model names, such as Ollama in `ollama/qwen3-coder:30b` |
 | **Model** | The model the tool runs, by the name the tool knows it by | `opus`, `gpt-6-luna` |
 
 One line of [`.agents/agents.conf`](https://github.com/taspinar/agent-codeyard/blob/main/.agents/agents.conf) names all of them for one role: the role, then the tool, then the model. The provider follows from the tool, and an independent review means a model of another family than the one that implemented:
@@ -35,7 +35,7 @@ implementer: claude opus
 reviewer: codex gpt-6-luna
 ```
 
-The supported tools are Claude Code and Codex. Which models you can use depends on your account with that provider; the workflow passes the model name on as you wrote it and never replaces it with another one, and an unknown tool is an error. `./scripts/doctor.sh` checks that each configured tool is installed.
+The supported tools are Claude Code, Codex, and opencode. opencode takes only the read-only roles for now (`reviewer`, `planning-reviewer`, `triage`, `analyst`, `assessor`, `supervisor`): its interactive interface, which a writing role would need, does not run the model that `.agents/agents.conf` names, so your project could go to a provider the configuration does not name. A writing role given to opencode is therefore refused before any session: `run-feature.sh`, `start-feature.sh`, and `apply-triage.sh` stop before they create a worktree or start a session, and name the role and the line of `.agents/agents.conf`; `./scripts/doctor.sh` reports such a line as an error (<a href="#configuration/profiles">what an agent is allowed to do</a>). Which models you can use depends on your account with that provider; the workflow passes the model name on as you wrote it and never replaces it with another one, and an unknown tool is an error. `./scripts/doctor.sh` checks that each configured tool is installed.
 
 <a id="roles"></a>
 
