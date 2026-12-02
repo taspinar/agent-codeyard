@@ -321,6 +321,7 @@ if [[ "$resume" -eq 1 ]]; then
   agent_selected="$(agent_feature_level "$issue" "${agent_computed%%$'\t'*}" "${agent_computed#*$'\t'}${label_why:+; $label_why}")"
   agent_level="${agent_selected%%$'\t'*}"
   agent_level_why="${agent_selected#*$'\t'}"
+  agent_refuse_opencode_writers "$repo_root" implementer
   agent_resolve "$repo_root" implementer "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL" "$agent_level"
   agent="$AGENT_PROVIDER"
   model="$AGENT_MODEL"
@@ -460,6 +461,9 @@ agent_computed="$(printf '%s\n' "$agent_decision" | sed -n 1p)"
 agent_selected="$(agent_feature_level "$issue" "$agent_computed" "$(printf '%s\n' "$agent_decision" | sed 1d | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')")"
 agent_level="${agent_selected%%$'\t'*}"
 agent_level_why="${agent_selected#*$'\t'}"
+# opencode takes no writing role (lib/agent.sh, Issue 359): refused here,
+# before the worktree and any session.
+agent_refuse_opencode_writers "$repo_root" implementer
 agent_resolve "$repo_root" implementer "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL" "$agent_level"
 agent="$AGENT_PROVIDER"
 model="$AGENT_MODEL"

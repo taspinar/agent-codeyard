@@ -218,12 +218,14 @@ review_data_require_jq
 command -v gh >/dev/null 2>&1 || fail "GitHub CLI 'gh' is not installed."
 repo_root="$(git rev-parse --show-toplevel)"
 
-# The roles that this run starts unattended: the implementer
-# (start-feature.sh) and the triage-implementer (apply-triage.sh). opencode
-# runs no unattended session (lib/agent.sh, Issue 359), so a line of
-# .agents/agents.conf that gives one of them to opencode, at any risk level
-# the feature may reach, stops the run here, before any session.
-agent_require_unattended "$repo_root" implementer triage-implementer
+# The writing roles that this run starts: the implementer (start-feature.sh)
+# and the triage-implementer (apply-triage.sh). opencode runs no session of
+# the profiles 'write' and 'unattended' (lib/agent.sh, Issue 359), so a line
+# of .agents/agents.conf that gives one of them to opencode, at any risk
+# level the feature may reach, stops the run here, before any session or
+# worktree. This run takes no --agent, so no provider of the command line
+# replaces a line here.
+AGENT_CLI_PROVIDER="" agent_refuse_opencode_writers "$repo_root" implementer triage-implementer
 
 # The trust contract (lib/verification.sh): the trees of the passes that
 # this run made itself, with its own calls of verify.sh. The scripts of the

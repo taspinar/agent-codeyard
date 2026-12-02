@@ -218,6 +218,14 @@ MOCK_OPENCODE_VERSION=unknown expect_failure "$bin_opencode" "the version of ope
 expect_failure "$bin" "opencode CLI is not installed"
 grep -Fq "It is configured for: reviewer triage@high." "$tmp/out.log" ||
   fail "the missing opencode does not name the roles that need it: $(cat "$tmp/out.log")"
+# opencode takes no writing role (Issue 359): a line that gives one to it,
+# a plain line or a line of one risk level, is an error with the reason.
+printf 'implementer: opencode ollama/qwen3-coder:30b\nreviewer: codex model-b\n' >"$config"
+expect_failure "$bin_opencode" "line 1 \\('implementer: opencode ollama/qwen3-coder:30b'\\) of \\.agents/agents\\.conf gives the writing role 'implementer' to opencode"
+grep -Fq "its interactive interface does not run the model that .agents/agents.conf configures" "$tmp/out.log" ||
+  fail "the opencode writing role was not reported with the reason: $(cat "$tmp/out.log")"
+printf 'implementer: codex model-a\nreviewer: claude model-b\ntriage-implementer: codex model-a\ntriage-implementer@medium: opencode ollama/m\n' >"$config"
+expect_failure "$bin_opencode" "line 4 \\('triage-implementer@medium: opencode ollama/m'\\) of \\.agents/agents\\.conf gives the writing role 'triage-implementer' to opencode"
 printf 'implementer: codex model-a\nreviewer: claude model-b\n' >"$config"
 
 # The supervisor (Issue 366) is optional: without its line doctor.sh says

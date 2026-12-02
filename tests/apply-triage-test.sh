@@ -231,6 +231,38 @@ printf 'triage-implementer: codex model-i\nreviewer@high: claude --fallback\n' >
 expect_rejected "$repo" "a level line of the reviewer names an invalid model" "$triage"
 grep -Fq "for role 'reviewer@high' on line 2 of" "$repo.out" || fail "the invalid model of the reviewer was not named: $(cat "$repo.out")"
 
+# opencode takes no writing role (Issue 359): a triage-implementer that
+# resolves to opencode, by its plain line or at only one risk level, or by
+# --agent, is refused before any session, with the role and the line.
+repo="$(setup_repo opencode-writer)"
+printf 'triage-implementer: opencode ollama/qwen3-coder:30b\nreviewer: opencode ollama/qwen3:8b\n' >"$repo/.agents/agents.conf"
+expect_rejected "$repo" "the triage-implementer is opencode" "$triage"
+grep -Fq "the role 'triage-implementer' writes to the project, and line 1 ('triage-implementer: opencode ollama/qwen3-coder:30b') of .agents/agents.conf gives it to opencode." "$repo.out" &&
+  grep -Fq "does not run the model that .agents/agents.conf configures" "$repo.out" ||
+  fail "the opencode triage-implementer was not refused with the role, the line, and the reason: $(cat "$repo.out")"
+printf 'triage-implementer: codex model-i\ntriage-implementer@high: opencode ollama/m\n' >"$repo/.agents/agents.conf"
+expect_rejected "$repo" "the triage-implementer is opencode at one level" "$triage"
+grep -Fq "the role 'triage-implementer' writes to the project, and line 2 ('triage-implementer@high: opencode ollama/m') of .agents/agents.conf gives it to opencode." "$repo.out" ||
+  fail "the opencode triage-implementer at one level was not refused: $(cat "$repo.out")"
+printf 'triage-implementer: codex model-i\n' >"$repo/.agents/agents.conf"
+expect_rejected "$repo" "--agent opencode for the triage-implementer" "$triage" --agent opencode --model ollama/m
+grep -Fq -- "--agent opencode is given for the role 'triage-implementer', which writes to the project." "$repo.out" ||
+  fail "--agent opencode for the triage-implementer was not refused: $(cat "$repo.out")"
+# --agent claude or codex comes before the opencode lines, so the fixes run
+# with that agent.
+for provider in claude codex; do
+  repo="$(setup_repo "opencode-override-$provider")"
+  printf 'triage-implementer: opencode ollama/m\ntriage-implementer@high: opencode ollama/m\n' >"$repo/.agents/agents.conf"
+  git -C "$repo" commit -qam "opencode triage-implementer"
+  record_reviewed_tree "$repo" "$repo/$review" "$repo/$triage"
+  run_apply "$repo" y "$triage" --agent "$provider" --model "model-$provider" || {
+    cat "$repo.out" >&2
+    fail "applying a triage with --agent $provider over an opencode triage-implementer failed"
+  }
+  grep -Fq -- "--model model-$provider" "$repo.log" ||
+    fail "the triage-implementer was not $provider with its model: $(cat "$repo.log")"
+done
+
 # Unapproved, mismatching, or misplaced triage artifacts are rejected.
 repo="$(setup_repo unapproved)"
 edit_triage "$repo" 'del(.approved_at)'

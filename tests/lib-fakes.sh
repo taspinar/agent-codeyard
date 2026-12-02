@@ -228,15 +228,6 @@ AGENT
 # replaces those events; MOCK_OPENCODE_STDERR is written to its error output.
 # MOCK_AGENT_ACTION and MOCK_AGENT_EXIT as for the other fakes; with
 # MOCK_OPENCODE_UNKNOWN_MODEL set it fails as for an unknown model.
-# Without 'run' it is the interactive interface of a write session (Issue
-# 359): it logs the same lines and copies its configuration, then
-# 'INTERFACE_AGENT=' and 'INTERFACE_MODEL=' with the agent and the model it
-# starts with, chosen as the owner saw opencode v2.4.3 choose them: the
-# configuration's 'default_agent' or else 'build'; the model last chosen for
-# 'build' (MOCK_OPENCODE_BUILD_MODEL, the owner's own default) before the
-# agent's 'model' of the configuration; the top-level 'model' only when
-# neither is there. Then it runs MOCK_AGENT_ACTION and MOCK_WRITE_ACTION in
-# its working directory and exits with MOCK_WRITE_EXIT or MOCK_AGENT_EXIT.
 make_fake_opencode() {
   cat >"$1/opencode" <<'AGENT'
 #!/usr/bin/env bash
@@ -246,6 +237,7 @@ if [[ "${1:-}" == "--version" || "${1:-}" == "-v" ]]; then
   echo "opencode v${MOCK_OPENCODE_VERSION:-2.4.3}"
   exit 0
 fi
+[[ "${1:-}" == "run" ]] || { echo "the fake opencode knows only 'run' and '--version': $*" >&2; exit 2; }
 {
   echo "AGENT=opencode"
   echo "ARGS=$*"
@@ -255,30 +247,6 @@ fi
 } >>"$MOCK_AGENT_LOG"
 if [[ -n "${OPENCODE_CONFIG:-}" && -f "$OPENCODE_CONFIG" ]]; then
   cp "$OPENCODE_CONFIG" "$MOCK_AGENT_LOG.config"
-fi
-# The interactive interface: no 'run'.
-if [[ "${1:-}" != "run" ]]; then
-  [[ "${1:-}" == --* ]] || { echo "the fake opencode knows only 'run', '--version', and the interface with options: $*" >&2; exit 2; }
-  config='{}'
-  if [[ -n "${OPENCODE_CONFIG:-}" && -f "$OPENCODE_CONFIG" ]]; then
-    config="$(cat "$OPENCODE_CONFIG")"
-  fi
-  interface_agent="$(jq -r '.default_agent // "build"' <<<"$config")"
-  interface_model=""
-  [[ "$interface_agent" != "build" ]] || interface_model="${MOCK_OPENCODE_BUILD_MODEL:-}"
-  [[ -n "$interface_model" ]] ||
-    interface_model="$(jq -r --arg agent "$interface_agent" '.agent[$agent].model // .model // ""' <<<"$config")"
-  {
-    echo "INTERFACE_AGENT=$interface_agent"
-    echo "INTERFACE_MODEL=$interface_model"
-  } >>"$MOCK_AGENT_LOG"
-  if [[ -n "${MOCK_AGENT_ACTION:-}" ]]; then
-    eval "$MOCK_AGENT_ACTION"
-  fi
-  if [[ -n "${MOCK_WRITE_ACTION:-}" ]]; then
-    eval "$MOCK_WRITE_ACTION"
-  fi
-  exit "${MOCK_WRITE_EXIT:-${MOCK_AGENT_EXIT:-0}}"
 fi
 if [[ ! -t 0 ]]; then
   cat >"$MOCK_AGENT_LOG.stdin"

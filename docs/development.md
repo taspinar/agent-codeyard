@@ -1590,16 +1590,26 @@ per line:
 | `assessor` | `assess-repository.sh` (read-only) |
 | `supervisor` | `supervise.sh`, which `queue.sh run` calls (read-only; optional, see "The supervisor") |
 
-Supported providers are `codex`, `claude`, and `opencode` (its model names
-its backend, `ollama/qwen3-coder:30b`). opencode takes the read-only roles,
-and the writing roles step by step: its session edits files in the worktree
-and asks you before a shell command, web access, or any other tool. Its
-interface has no option for the model, so the session's configuration defines
-an agent of its own, `codeyard-<id>`, that carries the configured model and is
-the agent the interface starts with. It has no
-sandbox, so it never runs unattended: `run-feature.sh` stops before its first
-session when the `implementer` or the `triage-implementer`, at any risk level,
-resolves to opencode, and names the line of `agents.conf`. Set
+Supported providers are `codex`, `claude`, and `opencode` (for the
+read-only roles; its model names its backend, `ollama/qwen3-coder:30b`).
+
+opencode is read-only for now. Real checks of opencode 2.4.3 (Issue #359)
+showed that its interactive interface, the only route to a writing session,
+does not run the model that the session's configuration names: it ran the
+user's default cloud model instead of the configured `ollama/…` model, also
+with a session agent of its own made the default agent. A writing session
+would then send the project to a provider that `agents.conf` does not name,
+record a model that did not run, and defeat the model-family check of the
+reviewer. Only `opencode run --model …`, the route of the read-only roles,
+selects the model. So the profiles `write` and `unattended` are refused for
+opencode before any session; `run-feature.sh`, `start-feature.sh`, and
+`apply-triage.sh` stop before a worktree or a session when their writing role
+(`implementer`, `triage-implementer`, at any risk level) resolves to
+opencode, and name the role and the line of `agents.conf`. `--agent claude`
+or `--agent codex` (with `--model`) of `start-feature.sh` and
+`apply-triage.sh` comes before those lines and is not refused; `--agent
+opencode` is. `doctor.sh` reports a line that gives a writing role to opencode as an error. Write
+support is the follow-up Issue #562. Set
 each model to one your account supports, and use a model of another **model
 family** for a reviewing role than for the role whose work it reviews:
 `review-feature.sh` refuses to start a reviewer that resolves to the

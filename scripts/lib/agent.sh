@@ -67,26 +67,14 @@ AGENT_OPENCODE_READ_ONLY_CONFIG='{
     { "action": "grep", "resource": "*", "effect": "allow" }
   ]
 }'
-# The permissions of a step-by-step opencode session of the profile 'write'
-# (Issue 359): every tool asks the owner at the keyboard first, then reading,
-# finding, searching, and editing files are allowed; shell commands and web
-# access ask, as does any other tool, opencode's 'execute' and 'subagent'
-# among them, and an edit outside the project ('external_directory'). The
-# last matching rule wins. agent_opencode_write adds the session's model and
-# the agent that carries it.
-AGENT_OPENCODE_WRITE_PERMISSIONS='[
-  { "action": "*", "resource": "*", "effect": "ask" },
-  { "action": "read", "resource": "*", "effect": "allow" },
-  { "action": "glob", "resource": "*", "effect": "allow" },
-  { "action": "grep", "resource": "*", "effect": "allow" },
-  { "action": "edit", "resource": "*", "effect": "allow" },
-  { "action": "shell", "resource": "*", "effect": "ask" },
-  { "action": "webfetch", "resource": "*", "effect": "ask" },
-  { "action": "websearch", "resource": "*", "effect": "ask" },
-  { "action": "external_directory", "resource": "*", "effect": "ask" }
-]'
-# Why opencode runs no unattended session (Issue 359), and what to do instead.
-AGENT_OPENCODE_UNATTENDED_REFUSAL="agent 'opencode' cannot run unattended: it has no sandbox, so nothing would enforce the profile 'unattended' when nobody answers its permission questions. Use claude or codex for the roles that run unattended (.agents/agents.conf), or run the whole workflow inside a container."
+# Why opencode runs no session of the profiles 'write' and 'unattended'
+# (Issue 359; write support is the follow-up Issue 562), and what to use
+# instead. On the owner's real checks of opencode 2.4.3, its interactive
+# interface ran the user's default model, of another provider, instead of
+# the model that the session's configuration named; only 'opencode run
+# --model', the read-only route, selects the model.
+AGENT_OPENCODE_WRITE_REFUSAL="agent 'opencode' runs only the read-only roles for now: its interactive interface does not run the model that .agents/agents.conf configures, so Codeyard cannot guarantee which provider receives the project (Issue 359; write support is Issue 562). Use claude or codex for the writing roles (${AGENT_WRITE_ROLES// /, }) and opencode for the read-only roles."
+AGENT_OPENCODE_UNATTENDED_REFUSAL="agent 'opencode' cannot run unattended: its interactive interface does not run the model that .agents/agents.conf configures, so Codeyard cannot guarantee which provider receives the project, and it has no sandbox that would enforce the profile 'unattended' when nobody answers its permission questions (Issue 359). Use claude or codex for the writing and unattended roles (${AGENT_WRITE_ROLES// /, }) and opencode for the read-only roles."
 
 agent_fail() {
   echo "Error: $*" >&2
@@ -453,6 +441,42 @@ agent_version_at_least() {
   return 0
 }
 
+# agent_refuse_opencode_writers <root> <role>...
+# Fails before any session or worktree when one of the writing roles can
+# resolve to opencode, which runs no session of the profiles 'write' and
+# 'unattended' (AGENT_OPENCODE_WRITE_REFUSAL): by --agent opencode on the
+# command line (AGENT_CLI_PROVIDER), or by a line of the configuration that
+# the role can resolve to at some risk level, so a feature whose level rises
+# later is refused as well. The plain line of a role counts while a level has
+# no line of its own; these roles always run with a risk level. The message
+# names the role and the line. --agent with another provider comes before
+# every line (agent_resolve), so the lines of the role are not what runs and
+# are not checked; --model alone keeps the configured provider and is.
+agent_refuse_opencode_writers() {
+  local root="$1"
+  local role
+  local level
+  local found
+
+  shift
+  for role in "$@"; do
+    [[ "${AGENT_CLI_PROVIDER:-}" != "opencode" ]] ||
+      agent_fail "--agent opencode is given for the role '$role', which writes to the project. $AGENT_OPENCODE_WRITE_REFUSAL"
+    [[ -z "${AGENT_CLI_PROVIDER:-}" ]] || continue
+    for level in $AGENT_LEVELS; do
+      agent_lookup "$root" "$role" "$level"
+      found=""
+      if [[ -n "$AGENT_LEVEL_PROVIDER" ]]; then
+        [[ "$AGENT_LEVEL_PROVIDER" != "opencode" ]] || found="$AGENT_LEVEL_LINE"
+      elif [[ "$AGENT_CONFIG_PROVIDER" == "opencode" ]]; then
+        found="$AGENT_CONFIG_LINE"
+      fi
+      [[ -z "$found" ]] ||
+        agent_fail "the role '$role' writes to the project, and line $found of ${AGENT_CONFIG_FILE:-.agents/agents.conf} gives it to opencode. $AGENT_OPENCODE_WRITE_REFUSAL"
+    done
+  done
+}
+
 # agent_resolve <root> <role> [provider-override] [model-override] [level]
 # Sets AGENT_PROVIDER, AGENT_MODEL, and AGENT_FAMILY (the family the line of
 # the configuration declares when the provider and the model are that
@@ -627,13 +651,13 @@ agent_codex_writable_roots() {
   printf 'sandbox_workspace_write.writable_roots=[%s]' "$roots"
 }
 
-# agent_session_notice <provider> [model] [profile]
+# agent_session_notice <provider> [model]
 # Tells the user how an interactive session behaves and how the calling
 # script continues, before the agent's own interface takes over the terminal.
-# A read-only opencode session shows nothing in the terminal: its line says
-# that one starts.
+# opencode runs only read-only sessions, which show nothing in the terminal:
+# its line says that one starts.
 agent_session_notice() {
-  if [[ "$1" == "opencode" && "${3:-}" == "read-only" ]]; then
+  if [[ "$1" == "opencode" ]]; then
     echo "Starting opencode (${2:-}) with read-only permissions..."
     return 0
   fi
@@ -650,14 +674,6 @@ agent_session_notice() {
       echo "  outside the worktree."
       echo "- When the agent says it is done, type /quit. This script then continues."
       ;;
-    opencode)
-      echo "- opencode edits files in the worktree without asking. It asks your"
-      echo "  permission before it runs a shell command, before it uses the web, and"
-      echo "  before any other tool. It has no sandbox: what you allow runs unchecked."
-      echo "- It starts with the agent codeyard-..., which runs the model of"
-      echo "  .agents/agents.conf. Keep that agent and its model for this session."
-      echo "- When the agent says it is done, quit opencode (/exit). This script then continues."
-      ;;
   esac
   echo
 }
@@ -668,9 +684,7 @@ agent_session_notice() {
 #   write      Interactive session that may modify the work directory and
 #              use the network. What goes beyond that needs the user's
 #              permission: Claude asks before it runs a shell command, Codex
-#              before a command leaves its work-directory sandbox, opencode
-#              before a shell command, web access, or any other tool than
-#              reading and editing files (agent_opencode_write). That
+#              before a command leaves its work-directory sandbox. That
 #              sandbox mounts .agents/, .git/, and .codex/ read-only (Codex
 #              0.164): a Codex session of this profile and of 'unattended'
 #              gets AGENT_CODEX_WRITABLE_DIRS opened as writable roots, the
@@ -692,8 +706,7 @@ agent_session_notice() {
 #              or other tools from the user's configuration, because those
 #              act outside the sandbox: Codex runs without the user's
 #              config.toml and with apps, browser use, and computer use
-#              disabled; Claude runs without MCP configuration. opencode
-#              has no sandbox and is refused this profile.
+#              disabled; Claude runs without MCP configuration.
 #   read-only  Non-interactive session that cannot modify files. The agent's
 #              final message is stored in <output-file>. <context-file>, when
 #              given, is supplied to the agent on standard input. With a
@@ -923,11 +936,14 @@ agent_run_session() {
     *) agent_fail "unknown permission profile '$profile'. Known profiles: write, unattended, read-only." ;;
   esac
 
-  # opencode has no sandbox (Issue 359): a session that nobody watches is
-  # refused before anything is said or started. Its 'write' session asks the
-  # owner at the keyboard instead.
-  if [[ "$provider" == "opencode" && "$profile" == "unattended" ]]; then
-    agent_fail "$AGENT_OPENCODE_UNATTENDED_REFUSAL"
+  # opencode runs read-only sessions only (Issues 357 and 359): it is refused
+  # for the other profiles before anything is said or started, with the
+  # reason and the alternatives.
+  if [[ "$provider" == "opencode" ]]; then
+    case "$profile" in
+      write) agent_fail "$AGENT_OPENCODE_WRITE_REFUSAL" ;;
+      unattended) agent_fail "$AGENT_OPENCODE_UNATTENDED_REFUSAL" ;;
+    esac
   fi
 
   if [[ "$profile" != "write" && -z "$output_file" ]]; then
@@ -966,7 +982,7 @@ agent_run_session() {
   fi
 
   if [[ "$profile" == "write" ]]; then
-    agent_session_notice "$provider" "$model" write
+    agent_session_notice "$provider"
   fi
 
   case "$provider:$profile" in
@@ -1129,9 +1145,6 @@ agent_run_session() {
         jq -r '.result // empty' "$envelope" >"$output_file" 2>/dev/null ||
         cp "$envelope" "$output_file"
       ;;
-    opencode:write)
-      agent_opencode_write "$model" "$workdir" "$prompt" || agent_write_failed opencode $?
-      ;;
     opencode:read-only)
       agent_opencode_read_only "$model" "$workdir" "$prompt" "$output_file" "$context_file" "$schema_file"
       return
@@ -1179,7 +1192,12 @@ agent_opencode_read_only() {
   local path
 
   command -v jq >/dev/null 2>&1 || agent_fail "jq is required for an opencode session."
-  agent_opencode_own_config "$workdir" read-only || return 1
+  for path in .opencode opencode.json opencode.jsonc; do
+    if [[ -e "$workdir/$path" ]]; then
+      echo "Error: $workdir has its own opencode configuration ($path); a read-only opencode session is not started there, because that configuration could allow what the session's denies. Use another agent for this role." >&2
+      return 1
+    fi
+  done
 
   session="$(mktemp -d "${TMPDIR:-/tmp}/codeyard-opencode.XXXXXX")" || {
     echo "Error: could not create the configuration directory of the opencode session." >&2
@@ -1198,7 +1216,7 @@ agent_opencode_read_only() {
     fi
   } >"$session/input"
 
-  agent_session_notice opencode "$model" read-only
+  agent_session_notice opencode "$model"
   (
     cd "$workdir"
     export OPENCODE_CONFIG="$session/opencode.json"
@@ -1236,106 +1254,6 @@ agent_opencode_read_only() {
     text="$(printf '%s\n' "$text" | sed -e '1{/^[[:space:]]*```[A-Za-z]*[[:space:]]*$/d;}' -e '${/^[[:space:]]*```[[:space:]]*$/d;}')"
   fi
   printf '%s\n' "$text" >"$output_file"
-}
-
-# agent_opencode_own_config <workdir> <profile>
-# Fails, and says why, when <workdir> has its own opencode configuration
-# (.opencode/, opencode.json, opencode.jsonc): opencode reads it too, and it
-# could allow there what the session's configuration denies or asks for.
-agent_opencode_own_config() {
-  local path
-
-  for path in .opencode opencode.json opencode.jsonc; do
-    if [[ -e "$1/$path" ]]; then
-      echo "Error: $1 has its own opencode configuration ($path); a $2 opencode session is not started there, because that configuration could allow what the session's denies or asks for. Use another agent for this role." >&2
-      return 1
-    fi
-  done
-}
-
-# agent_opencode_write <model> <workdir> <prompt>
-# The step-by-step session of opencode with the profile 'write' (Issue 359):
-# its interactive interface in the work directory, in the owner's terminal.
-# Its configuration, the model and AGENT_OPENCODE_WRITE_PERMISSIONS, is
-# written to a file outside the work directory for this session and passed
-# with OPENCODE_CONFIG; it allows edits and asks before shell commands, web
-# access, and any other tool. --standalone runs a private server, which reads
-# that configuration, instead of a background service that another session
-# may have started with its own. The interface has no option for the model
-# or the directory (opencode v2.4.3 has --model only for 'opencode run'), so
-# the session starts in the work directory and the model is chosen through
-# the agent the interface starts with: the configuration defines a primary
-# agent of its own, 'codeyard-<id>' with a name new to every session, whose
-# 'model' is the session's model, and makes it the 'default_agent'. The
-# top-level 'model' alone is not enough: on the owner's real check (Issue
-# 359) the interface ignored it and ran the model last chosen for its
-# built-in agent 'build', of another provider. A name new to every session
-# has no model chosen for it earlier, in this session or another. The
-# top-level 'model' stays, for anything that reads it. The role prompt is
-# given with --prompt, as Claude Code and Codex get it on their command line. A work directory with
-# its own opencode configuration is refused (agent_opencode_own_config).
-# Whatever opencode keeps of the session is under its own data directory, not
-# in the work directory; the checks after the session are those of every
-# agent (agent_run, and the calling script).
-agent_opencode_write() {
-  local model="$1"
-  local workdir="$2"
-  local prompt="$3"
-  local session
-  local agent
-  local status=0
-
-  command -v jq >/dev/null 2>&1 || agent_fail "jq is required for an opencode session."
-  agent_opencode_own_config "$workdir" write || return 1
-
-  session="$(mktemp -d "${TMPDIR:-/tmp}/codeyard-opencode.XXXXXX")" || {
-    echo "Error: could not create the configuration directory of the opencode session." >&2
-    return 1
-  }
-  agent="codeyard-${session##*.}"
-  jq -n --arg model "$model" --arg agent "$agent" --argjson permissions "$AGENT_OPENCODE_WRITE_PERMISSIONS" \
-    '{"$schema": "https://opencode.ai/config.json", model: $model, default_agent: $agent,
-      agent: {($agent): {mode: "primary", model: $model, description: "Codeyard step-by-step session with the model of .agents/agents.conf"}},
-      permissions: $permissions}' \
-    >"$session/opencode.json" || {
-    rm -rf "$session"
-    echo "Error: could not write the configuration of the opencode session." >&2
-    return 1
-  }
-  (
-    cd "$workdir"
-    export OPENCODE_CONFIG="$session/opencode.json"
-    agent_cli opencode --standalone --prompt "$prompt"
-  ) || status=$?
-  rm -rf "$session"
-  return "$status"
-}
-
-# agent_require_unattended <root> <role>...
-# Fails before any session when a line of the configuration that one of the
-# roles can resolve to at some risk level names opencode, which runs no
-# unattended session: the message names the role and the line. The plain
-# line of a role counts while a level has no line of its own.
-agent_require_unattended() {
-  local root="$1"
-  local role
-  local level
-  local found
-
-  shift
-  for role in "$@"; do
-    for level in $AGENT_LEVELS; do
-      agent_lookup "$root" "$role" "$level"
-      found=""
-      if [[ -n "$AGENT_LEVEL_PROVIDER" ]]; then
-        [[ "$AGENT_LEVEL_PROVIDER" != "opencode" ]] || found="$AGENT_LEVEL_LINE"
-      elif [[ "$AGENT_CONFIG_PROVIDER" == "opencode" ]]; then
-        found="$AGENT_CONFIG_LINE"
-      fi
-      [[ -z "$found" ]] ||
-        agent_fail "the role '$role' runs unattended in this workflow, and line $found of ${AGENT_CONFIG_FILE:-.agents/agents.conf} gives it to opencode. $AGENT_OPENCODE_UNATTENDED_REFUSAL"
-    done
-  done
 }
 
 # agent_opencode_events <jq-filter> <events-file>

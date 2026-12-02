@@ -530,50 +530,50 @@ if run_start "$repo" 18 thing; then fail "a feature started with a selected vers
 grep -Fq "selects the skill 'plain-labels' at sha256:0000000000000000000000000000000000000000000000000000000000000000, but its files are at sha256:" "$repo.out" ||
   fail "the mismatched version was not reported: $(cat "$repo.out")"
 
-# An opencode implementer, step by step (Issue 359): the interactive
-# interface in the new worktree, with the role prompt and a configuration that
-# allows edits and asks before shell commands and web access; after the
-# session the same checks as for the other agents: the completion gate, and
-# the artifact manifest, which stops a session that changed a review.
+# opencode takes no writing role (Issue 359): an opencode implementer, by the
+# plain line, by --agent, or by a line of one risk level when the feature is
+# resumed, is refused before the worktree and before any session, with the
+# role and the line of .agents/agents.conf.
 repo="$(setup_repo opencode)"
 printf 'implementer: opencode ollama/qwen3-coder:30b\n' >"$repo/.agents/agents.conf"
 git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "opencode implementer"
 git -C "$repo" push -q origin main
-MOCK_OPENCODE_BUILD_MODEL=openai/gpt-6-astra MOCK_WRITE_ACTION="pwd >\"\$MOCK_AGENT_LOG.cwd\"; $(record complete 21)" run_start "$repo" 21 thing || {
+if run_start "$repo" 21 thing; then fail "a feature started with an opencode implementer"; fi
+grep -Fq "the role 'implementer' writes to the project, and line 1 ('implementer: opencode ollama/qwen3-coder:30b') of .agents/agents.conf gives it to opencode." "$repo.out" &&
+  grep -Fq "does not run the model that .agents/agents.conf configures" "$repo.out" ||
+  fail "the opencode implementer was not refused with the role, the line, and the reason: $(cat "$repo.out")"
+[[ ! -e "$repo.log" ]] || fail "a session was started for an opencode implementer: $(cat "$repo.log")"
+[[ ! -e "$tmp/opencode-21-thing" ]] || fail "a worktree was created for an opencode implementer"
+printf 'implementer: codex model-i\n' >"$repo/.agents/agents.conf"
+git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "codex implementer"
+git -C "$repo" push -q origin main
+if run_start "$repo" 21 thing --agent opencode --model ollama/m; then fail "a feature started with --agent opencode"; fi
+grep -Fq -- "--agent opencode is given for the role 'implementer', which writes to the project." "$repo.out" ||
+  fail "--agent opencode was not refused: $(cat "$repo.out")"
+[[ ! -e "$repo.log" && ! -e "$tmp/opencode-21-thing" ]] || fail "a session or a worktree was started for --agent opencode"
+run_start "$repo" 21 thing || { cat "$repo.out" >&2; fail "starting a feature with a codex implementer failed"; }
+rm -f "$repo.log"
+printf 'implementer: codex model-i\nimplementer@high: opencode ollama/m\n' >"$repo/.agents/agents.conf"
+if run_start "$repo" 21 --resume; then fail "a feature resumed with an opencode implementer at one level"; fi
+grep -Fq "the role 'implementer' writes to the project, and line 2 ('implementer@high: opencode ollama/m') of .agents/agents.conf gives it to opencode." "$repo.out" ||
+  fail "the opencode implementer at one level was not refused at the resume: $(cat "$repo.out")"
+[[ ! -e "$repo.log" ]] || fail "a session was started at the resume with an opencode implementer: $(cat "$repo.log")"
+# --agent claude or codex comes before the opencode lines, so the feature
+# starts, and resumes, with that agent.
+printf 'implementer: opencode ollama/m\nimplementer@high: opencode ollama/m\n' >"$repo/.agents/agents.conf"
+run_start "$repo" 21 --resume --agent claude --model model-c || {
   cat "$repo.out" >&2
-  fail "starting a feature with an opencode implementer failed"
+  fail "resuming a feature with --agent claude over an opencode implementer failed"
 }
-worktree="$tmp/opencode-21-thing"
-[[ "$(cat "$repo.log.cwd")" == "$worktree" ]] || fail "the opencode implementer did not run in the feature worktree"
-grep -Fq "ARGS=--standalone --prompt Read and follow .agents/prompts/implementer.md." "$repo.log" ||
-  fail "opencode was not started as the interactive interface with the role prompt: $(grep '^ARGS=' "$repo.log")"
-grep -Fq "GitHub Issue #21" "$repo.log" || fail "the opencode implementer was not given its Issue"
-[[ "$(jq -r '.model' "$repo.log.config")" == "ollama/qwen3-coder:30b" ]] || fail "the opencode configuration does not hold the model"
-grep -Fqx "INTERFACE_MODEL=ollama/qwen3-coder:30b" "$repo.log" ||
-  fail "the opencode interface did not start with the configured model: $(grep '^INTERFACE_' "$repo.log")"
-oc_effect() {
-  jq -r --arg action "$1" '[.permissions[] | select(.action == "*" or .action == $action)] | last | .effect' "$repo.log.config"
+grep -Fq -- "--permission-mode acceptEdits --model model-c" "$repo.log" ||
+  fail "the resumed implementer was not claude with its model: $(cat "$repo.log")"
+rm -f "$repo.log"
+git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qam "opencode implementer again"
+git -C "$repo" push -q origin main
+run_start "$repo" 22 other --agent codex --model model-x || {
+  cat "$repo.out" >&2
+  fail "starting a feature with --agent codex over an opencode implementer failed"
 }
-[[ "$(oc_effect edit)" == "allow" ]] || fail "the opencode implementer may not edit files"
-for action in shell webfetch websearch; do
-  [[ "$(oc_effect "$action")" == "ask" ]] || fail "the opencode implementer does not ask before $action"
-done
-grep -Fq "An interactive opencode session starts now." "$repo.out" || fail "the opencode session was not announced"
-grep -Fq "The implementer reports the Issue as complete" "$repo.out" || fail "the completion record of the opencode session was not read"
-grep -Fq "./scripts/review-feature.sh 21" "$repo.out" || fail "the next steps were not printed after the opencode session"
-[[ "$(git -C "$worktree" status --porcelain --untracked-files=all)" == "?? .agents/completion/21.json" ]] ||
-  fail "the opencode session left more in the worktree than its completion record: $(git -C "$worktree" status --porcelain --untracked-files=all)"
-# Without a completion record the review is not offered.
-rm "$worktree/.agents/completion/21.json"
-run_start "$repo" 21 --resume || fail "resuming with an opencode implementer failed"
-grep -Fq "The Issue is not complete (missing)" "$repo.out" || fail "an opencode session without a completion record was not reported as not complete"
-if grep -Fq "Codex left no completion record" "$repo.out"; then fail "an opencode session was given the hint about Codex's sandbox"; fi
-# A session that changes a review, which it may only read, stops with status 5.
-status=0
-MOCK_WRITE_ACTION="mkdir -p .agents/reviews && printf '{}\\n' >.agents/reviews/feature-21-thing-review-01.json" \
-  run_start "$repo" 21 --resume || status=$?
-[[ "$status" -eq 5 ]] || fail "an opencode session that changed a review did not stop with status 5 ($status): $(cat "$repo.out")"
-grep -Fq "changed artifacts that it may only read: .agents/reviews/feature-21-thing-review-01.json" "$repo.out" ||
-  fail "the review that the opencode session changed was not named: $(cat "$repo.out")"
+grep -Fq -- "--model model-x" "$repo.log" || fail "the implementer was not codex with its model: $(cat "$repo.log")"
 
 echo "start-feature tests passed"

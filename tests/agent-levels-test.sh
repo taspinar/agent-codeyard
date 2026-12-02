@@ -339,12 +339,20 @@ grep -Eq "^WARNING +roles 'reviewer' and 'implementer' use the same model family
 write_config "implementer: claude opus" "reviewer: opencode ollama/qwen3-coder:30b"
 run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "an opencode reviewer with a Qwen model failed doctor"; }
 if grep -Fq "use the same model family" "$tmp/doctor.log"; then fail "a Qwen reviewer of a Claude implementer was warned about: $(cat "$tmp/doctor.log")"; fi
+# An opencode implementer is an error of its own since Issue 359 (opencode
+# takes no writing role): doctor fails with exactly that line, and the family
+# of the pair is still checked.
+run_doctor_opencode_implementer() {
+  if run_doctor "$family_bin"; then fail "$1 passed doctor with an opencode implementer"; fi
+  [[ "$(grep -c '^FAILED' "$tmp/doctor.log")" -eq 1 ]] && grep -Eq "^FAILED +line 1 .* gives the writing role 'implementer' to opencode" "$tmp/doctor.log" ||
+    { cat "$tmp/doctor.log" >&2; fail "$1 failed doctor for another reason than the opencode implementer"; }
+}
 write_config "implementer: opencode ollama/house-a" "reviewer: opencode ollama/house-b"
-run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "two models of an unknown family failed doctor"; }
+run_doctor_opencode_implementer "two models of an unknown family"
 grep -Fq "roles 'reviewer' and 'implementer' use the same model family (unknown: opencode ollama/house-b and opencode ollama/house-a)" "$tmp/doctor.log" ||
   fail "two models of an unknown family were not warned about: $(cat "$tmp/doctor.log")"
 write_config "implementer: opencode ollama/house-a family=acme" "reviewer: opencode ollama/house-b"
-run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "a declared family failed doctor"; }
+run_doctor_opencode_implementer "a declared family"
 if grep -Fq "use the same model family" "$tmp/doctor.log"; then fail "a pair of which one side declares its family was warned about: $(cat "$tmp/doctor.log")"; fi
 write_config "implementer: claude opus" "reviewer: opencode ollama/house-b family=anthropic"
 run_doctor "$family_bin" || { cat "$tmp/doctor.log" >&2; fail "a declared family of a reviewer failed doctor"; }
