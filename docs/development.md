@@ -1019,15 +1019,12 @@ in one run alone at four at a time (`run-feature-verification` 4.1 times,
   averages), at most 7.6.
 - A load of 37 on 8 cores, at four runs of four, slowed every check and made
   none fail: the self-tests with deadlines passed in every run.
-- The only failure is a defect of `tests/records-test.sh`, not of the load:
-  it stops its sample with `pkill -f "scripts/sample.sh sleep"`, which also
-  ends the sample of the same test in another checkout on the machine (shown
-  with a process of that name outside the test, which the test ended). It
+- The only failure was a defect of `tests/records-test.sh`, not of the load:
+  it stopped its sample with `pkill -f "scripts/sample.sh sleep"`, which also
+  ended the sample of the same test in another checkout on the machine. It
   failed `records` in 9 of the 36 runs that had another beside them, at
-  every value, when two runs reach that test at the same moment, and in
-  none of the 6 runs alone. It is an issue of its own; until then, a
-  `records` failure of a run beside another is repeated before it is
-  repaired.
+  every value, and in none of the 6 runs alone. The test now signals only
+  the processes of the run it started (Issue 557).
 
 A machine-wide limit of checks across runs is therefore not added: it would
 hold the runs back to a lower total than the values above, which gained

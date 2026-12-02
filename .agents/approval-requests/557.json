@@ -1,0 +1,19 @@
+{
+  "schema": "approval-request/v1",
+  "content_tree": "00fd5495315244576bc587510f94743eec40b9de",
+  "commit": {
+    "branch": "feature/557-records-test-sh-stops",
+    "parent": "2f5b611df7c5ee55f06b9f3ed3a3acef4aa3f164",
+    "base": "2f5b611df7c5ee55f06b9f3ed3a3acef4aa3f164"
+  },
+  "review": {
+    "round": 3,
+    "verdict": "PASS",
+    "reviewer": "codex (gpt-6-luna)"
+  },
+  "reasons": [
+    "the review could not confirm: Two runs of tests/records-test.sh started at the same time in two checkouts both pass, repeated at least 10 times (shown in the pull request with the command and its result).",
+    "the review could not confirm: ./scripts/verify.sh --all passes."
+  ],
+  "explanation": "Issue #557: records-test.sh stops only the sample run it started: pkill -f also ends the same test of another verification on the machine. The merge of this feature needs the owner's approval for the reasons listed; the approval is the owner's review of the pull request on GitHub, bound to the commit by GitHub. This request asks and records; it grants nothing."
+}
