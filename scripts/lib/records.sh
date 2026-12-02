@@ -42,7 +42,9 @@
 #                level and selection: the risk level of the feature that
 #                selected the agent (null for a planning or an analysis)
 #                and where the selection came from ("command-line",
-#                "level-line", "plain-line"; lib/agent.sh)
+#                "level-line", "plain-line"; lib/agent.sh), and family: the
+#                model family of the agent (lib/agent.sh); a record written
+#                before Issue 358 has none
 #   intervention what: something the human did that a script observed
 #   note         step, outcome, reason, action: a line of the log of
 #                run-feature.sh, which is written from the same call
@@ -733,18 +735,21 @@ records_usage() {
   jq -cn '{source: "unavailable"}'
 }
 
-# records_agent_start <id> <role> <profile> <provider> <model> [<level>] [<selection>]
+# records_agent_start <id> <role> <profile> <provider> <model> [<level>] [<selection>] [<family>]
 # An agent call begins. A start without its agent-call is a call that was
 # interrupted. <level> is the risk level that selected the agent, empty when
-# the role runs without one, and <selection> where the selection came from.
+# the role runs without one, <selection> where the selection came from, and
+# <family> the model family of the agent (lib/agent.sh, Issue 358); an
+# empty one is left out, as in a record of an earlier version.
 records_agent_start() {
   records_emit agent-start --arg id "$1" --arg role "$2" --arg profile "$3" --arg agent "$4" --arg model "$5" \
-    --arg level "${6:-}" --arg selection "${7:-}" \
+    --arg level "${6:-}" --arg selection "${7:-}" --arg family "${8:-}" \
     '{id: $id, role: $role, profile: $profile, agent: $agent, model: $model,
-      level: (if $level == "" then null else $level end), selection: (if $selection == "" then null else $selection end)}'
+      level: (if $level == "" then null else $level end), selection: (if $selection == "" then null else $selection end)}
+     + (if $family == "" then {} else {family: $family} end)'
 }
 
-# records_agent_call <role> <profile> <provider> <model> <seconds> <status> <output-file> [<id>] [<level>] [<selection>]
+# records_agent_call <role> <profile> <provider> <model> <seconds> <status> <output-file> [<id>] [<level>] [<selection>] [<family>]
 records_agent_call() {
   local usage
 
@@ -753,10 +758,10 @@ records_agent_call() {
   [[ -n "$usage" ]] || usage='{"source": "unavailable"}'
   records_emit agent-call --arg role "$1" --arg profile "$2" --arg agent "$3" --arg model "$4" \
     --argjson seconds "$5" --argjson status "$6" --argjson usage "$usage" --arg id "${8:-}" \
-    --arg level "${9:-}" --arg selection "${10:-}" \
+    --arg level "${9:-}" --arg selection "${10:-}" --arg family "${11:-}" \
     '{role: $role, profile: $profile, agent: $agent, model: $model, status: $status, seconds: $seconds, usage: $usage,
       level: (if $level == "" then null else $level end), selection: (if $selection == "" then null else $selection end)}
-     + (if $id == "" then {} else {id: $id} end)'
+     + (if $id == "" then {} else {id: $id} end) + (if $family == "" then {} else {family: $family} end)'
 }
 
 # records_feature_events <issue> [jq-options...] <jq-program>
@@ -766,13 +771,21 @@ records_agent_call() {
 # of a planning never count. Every run is read once, from its own file.
 # Nothing when there is no record or no jq.
 records_feature_events() {
-  local issue="$1"
+  records_subject_events feature "$@"
+}
+
+# records_subject_events <kind> <subject> [jq-options...] <jq-program>
+# Like records_feature_events, for the runs of any kind: 'feature' with the
+# Issue as subject, 'planning' with the name of the planning.
+records_subject_events() {
+  local kind="$1"
+  local issue="$2"
   local program
   local dir
   local files=()
   local file
 
-  shift
+  shift 2
   program="${*: -1}"
   set -- "${@:1:$#-1}"
   command -v jq >/dev/null 2>&1 || return 0
@@ -782,8 +795,8 @@ records_feature_events() {
   done
   [[ "${#files[@]}" -gt 0 ]] || return 0
   cat "${files[@]}" 2>/dev/null | jq -c -R 'fromjson? | objects' 2>/dev/null |
-    jq -rs --arg subject "$issue" "$@" '
-      [.[] | select(.type == "run-start" and .kind == "feature" and (.subject | tostring) == $subject) | .run] as $runs
+    jq -rs --arg kind "$kind" --arg subject "$issue" "$@" '
+      [.[] | select(.type == "run-start" and .kind == $kind and (.subject | tostring) == $subject) | .run] as $runs
       | [.[] | select(.run as $run | any($runs[]; . == $run))]
       | '"$program" 2>/dev/null || true
 }
@@ -816,6 +829,25 @@ records_role_providers() {
     | $calls + [.[] | select(.type == "agent-start" and .role == $role and (.agent | type) == "string"
                             and (.id as $id | any($ids[]; . == $id) | not))]
     | group_by(.agent) | .[] | "\(.[0].agent)\t\(length)"'
+}
+
+# records_role_models <issue> <role> [kind]
+# Like records_role_providers, but per provider, model, and model family:
+# one line each with the provider, the model, the family, and the number of
+# calls, separated by tabs. The family is '-' for a record of a version
+# before Issue 358, which stored none (a field that 'read' does not drop);
+# lib/agent.sh (agent_role_families) derives it from the provider and the
+# model. Nothing when the role has no
+# recorded call. With <kind> 'planning', <issue> is the name of a planning
+# (records_subject_events); the default is 'feature'.
+records_role_models() {
+  records_subject_events "${3:-feature}" "$1" --arg role "$2" '
+    [.[] | select(.type == "agent-call" and .role == $role and (.agent | type) == "string")] as $calls
+    | [$calls[] | .id // empty] as $ids
+    | $calls + [.[] | select(.type == "agent-start" and .role == $role and (.agent | type) == "string"
+                            and (.id as $id | any($ids[]; . == $id) | not))]
+    | map({agent, model: (if (.model | type) == "string" and .model != "" then .model else "-" end), family: (if (.family | type) == "string" and .family != "" then .family else "-" end)})
+    | group_by([.agent, .model, .family]) | .[] | "\(.[0].agent)\t\(.[0].model)\t\(.[0].family)\t\(length)"'
 }
 
 # records_id: prints an identifier for a pair of start and end events.

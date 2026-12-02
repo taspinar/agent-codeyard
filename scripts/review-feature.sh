@@ -145,36 +145,45 @@ agent_resolve "$root" reviewer "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL" "$agent_
 agent="$AGENT_PROVIDER"
 model="$AGENT_MODEL"
 
-# The reviewer uses a different provider than the implementer whose work it
-# reviews. The implementer's provider is the one it ran with for this
-# feature: the run records (lib/records.sh) hold every session, also one
-# that --agent on the command line gave another provider than the
-# configuration. Without a recorded session (a project that keeps no
-# records, or work done by hand), it is the pair as the configuration
-# resolves it for the level (the line '<role>@<level>', or the plain line
-# of the role), not the plain lines only. The review refuses to start
-# otherwise, before any agent is called; doctor.sh warns about such a
-# configuration beforehand. --agent and --model can make the pair differ
-# for the reviewer, but never make it equal to a provider that implemented.
-implementer_ran="$(records_role_providers "$issue" implementer)"
+# The reviewer uses another model family (lib/agent.sh, agent_model_family)
+# than the implementer whose work it reviews: a different CLI is not enough,
+# since opencode can run an Anthropic model, and two opencode roles can run
+# models of different vendors. The implementer's family is the one it ran
+# with for this feature: the run records (lib/records.sh) hold every
+# session, also one that --agent on the command line gave another provider
+# than the configuration; a record of an earlier version without a family
+# counts with the family of its provider and model. Without a recorded
+# session (a project that keeps no records, or work done by hand), it is the
+# pair as the configuration resolves it for the level (the line
+# '<role>@<level>', or the plain line of the role), not the plain lines
+# only. Two families that are both 'unknown' count as the same; a line of
+# the configuration names its family with 'family=<name>'. The review
+# refuses to start otherwise, before any agent is called; doctor.sh warns
+# about such a configuration beforehand. --agent and --model can make the
+# pair differ for the reviewer, but never make it equal to a family that
+# implemented.
+family="$AGENT_FAMILY"
+implementer_ran="$(agent_role_families "$issue" implementer)"
 if [[ -n "$implementer_ran" ]]; then
-  while IFS=$'\t' read -r implementer_provider implementer_calls; do
-    [[ -n "$implementer_provider" && "$implementer_provider" == "$agent" ]] || continue
+  while IFS=$'\t' read -r implementer_family implementer_calls implementer_agents; do
+    [[ -n "$implementer_family" && "$implementer_family" == "$family" ]] || continue
     implementer_sessions="session"
     [[ "$implementer_calls" == 1 ]] || implementer_sessions="sessions"
-    fail "the reviewer would use $agent, the provider the implementer ran with for this feature: the run records (.agents/run/records/ of the primary checkout) hold $implementer_calls $implementer_sessions of the implementer with $agent; the reviewer is selected by $(agent_selection_text). A reviewing role uses a different provider than the role whose work it reviews. Configure another provider for the reviewer ('reviewer@$agent_level: <provider> <model>', or the plain line), or pass --agent and --model."
+    fail "the reviewer would use $agent $model of the model family $family, the family the implementer ran with for this feature: the run records (.agents/run/records/ of the primary checkout) hold $implementer_calls $implementer_sessions of the implementer with the model family $family ($implementer_agents); the reviewer is selected by $(agent_selection_text). A reviewing role uses another model family than the role whose work it reviews. Configure a model of another family for the reviewer ('reviewer@$agent_level: <provider> <model>', or the plain line; 'family=<name>' declares the family of a model the table does not know), or pass --agent and --model."
   done <<<"$implementer_ran"
 else
   agent_lookup "$root" implementer "$agent_level"
   if [[ -n "$AGENT_LEVEL_PROVIDER" ]]; then
-    implementer_provider="$AGENT_LEVEL_PROVIDER"
+    implementer_family="$AGENT_LEVEL_FAMILY"
+    implementer_agent="$AGENT_LEVEL_PROVIDER $AGENT_LEVEL_MODEL"
     implementer_line="'implementer@$agent_level'"
   else
-    implementer_provider="$AGENT_CONFIG_PROVIDER"
+    implementer_family="$AGENT_CONFIG_FAMILY"
+    implementer_agent="$AGENT_CONFIG_PROVIDER $AGENT_CONFIG_MODEL"
     implementer_line="'implementer'"
   fi
-  if [[ -n "$implementer_provider" && "$implementer_provider" == "$agent" ]]; then
-    fail "the reviewer and the implementer would both use $agent for this $agent_level-risk feature: the reviewer by $(agent_selection_text), the implementer by the line $implementer_line of .agents/agents.conf. A reviewing role uses a different provider than the role whose work it reviews. Configure another provider for one of them ('reviewer@$agent_level: <provider> <model>', or the plain line), or pass --agent and --model."
+  if [[ -n "$implementer_family" && "$implementer_family" == "$family" ]]; then
+    fail "the reviewer and the implementer would both use the model family $family for this $agent_level-risk feature: the reviewer $agent $model by $(agent_selection_text), the implementer $implementer_agent by the line $implementer_line of .agents/agents.conf. A reviewing role uses another model family than the role whose work it reviews. Configure a model of another family for one of them ('reviewer@$agent_level: <provider> <model>', or the plain line; 'family=<name>' declares the family of a model the table does not know), or pass --agent and --model."
   fi
 fi
 

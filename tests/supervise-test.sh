@@ -406,7 +406,7 @@ printf 'png-new' >"$after/new-light-375.png"
 # The provider the implementer is configured with does not describe its work.
 printf 'implementer: claude model-i\nsupervisor: claude model-s\n' >"$tmp/same.conf"
 AGENT_CONFIG_FILE="$tmp/same.conf" supervise screenshots 5 --before "$before" --after "$after" && fail "the implementer's provider described its work"
-grep -Fq "the supervisor and the implementer would both use claude" "$tmp/out" || fail "the refusal does not say why: $(cat "$tmp/out")"
+grep -Fq "the supervisor and the implementer would both use the model family anthropic" "$tmp/out" || fail "the refusal does not say why: $(cat "$tmp/out")"
 export MOCK_OUTPUT='{"summary": "The docs page has a new heading.", "pairs": [{"name": "docs-light-375.png", "seen": true, "changes": "A new heading."}]}'
 supervise screenshots 5 --before "$before" --after "$after" || { cat "$tmp/out" >&2; fail "the screenshots task failed"; }
 [[ -f "$gh_dir/posted-pr-50-1.md" ]] || fail "the description was not posted on the pull request: $(ls "$gh_dir")"

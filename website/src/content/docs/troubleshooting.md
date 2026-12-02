@@ -116,11 +116,11 @@ See <a href="#verification-and-review/heavy-checks-on-a-shared-machine">heavy ch
 
 ### "the reviewer would use …, the provider the implementer ran with"
 
-- **First fix:** give the `reviewer` role another provider in `.agents/agents.conf`, or pass `--agent` and `--model` to `review-feature.sh`.
+- **First fix:** give the `reviewer` role a model of another family in `.agents/agents.conf`, or pass `--agent` and `--model` to `review-feature.sh`. For a model the workflow does not know, declare its family on its line: `family=<name>`.
 - **Recovered when:** the review starts.
 - **Output:** the output of `review-feature.sh`.
 
-The reviewer must come from another provider than the implementer, at every risk level. The message also appears as "the reviewer and the implementer would both use …". See <a href="#agent-roles/roles">Agent roles and models</a>.
+The reviewer must use a model of another family than the implementer, at every risk level: an opencode model of Anthropic is the same family as Claude Code. The message reads "the reviewer would use … of the model family …, the family the implementer ran with", or "the reviewer and the implementer would both use the model family …". See <a href="#agent-roles/roles">Agent roles and models</a>.
 
 ### "the latest review (…) is stale: the code changed after it"
 

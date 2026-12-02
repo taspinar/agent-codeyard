@@ -55,6 +55,32 @@ grep -Fqx "Status: Approved" "$root/docs/PROJECT_REQUIREMENTS.md" ||
 agent_resolve "$root" planning-reviewer "$AGENT_CLI_PROVIDER" "$AGENT_CLI_MODEL"
 agent="$AGENT_PROVIDER"
 model="$AGENT_MODEL"
+family="$AGENT_FAMILY"
+
+# The reviewer uses another model family (lib/agent.sh, agent_model_family)
+# than the roles whose work it reviews: project-grill, who wrote the
+# requirements, and project-planner, who wrote the rest (AGENT_REVIEW_PAIRS).
+# Their families are those they ran with in this planning, from the run
+# records of its name (start-planning.sh and revise-planning.sh record the
+# family of each session, also of one selected with --agent and --model);
+# a role without a recorded call (no records kept, or a session before
+# Issue 358 without a record) has the family of its line in
+# .agents/agents.conf, and a role without either is not compared. The
+# review refuses to start otherwise, before any agent is called; doctor.sh
+# warns about such a configuration beforehand.
+for planning_role in project-grill project-planner; do
+  role_families="$(agent_role_families "$name" "$planning_role" planning)"
+  if [[ -n "$role_families" ]]; then
+    while IFS=$'\t' read -r role_family _ role_agents; do
+      [[ "$role_family" == "$family" ]] || continue
+      fail "the planning reviewer and $planning_role would both use the model family $family: the reviewer $agent $model by $(agent_selection_text), $planning_role $role_agents in the sessions of planning/$name (run records). A reviewing role uses another model family than the role whose work it reviews. Configure a model of another family for 'planning-reviewer' ('family=<name>' declares the family of a model the table does not know), or pass --agent and --model."
+    done <<<"$role_families"
+    continue
+  fi
+  agent_lookup "$root" "$planning_role"
+  [[ -n "$AGENT_CONFIG_PROVIDER" && "$AGENT_CONFIG_FAMILY" == "$family" ]] || continue
+  fail "the planning reviewer and $planning_role would both use the model family $family: the reviewer $agent $model by $(agent_selection_text), $planning_role $AGENT_CONFIG_PROVIDER $AGENT_CONFIG_MODEL by the line '$planning_role' of .agents/agents.conf (no session of it is recorded for planning/$name). A reviewing role uses another model family than the role whose work it reviews. Configure a model of another family for one of them ('planning-reviewer: <provider> <model>'; 'family=<name>' declares the family of a model the table does not know), or pass --agent and --model."
+done
 
 # The reviewed scope: the planning documents, and nothing else.
 scope=("${PLANNING_SCOPE[@]}")

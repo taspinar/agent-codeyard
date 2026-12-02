@@ -182,14 +182,15 @@ case "$task" in
     ;;
   screenshots)
     # Independence: the supervisor does not judge the implementer's work with
-    # the provider the implementer ran with, or is configured with.
-    while IFS=$'\t' read -r provider _; do
-      [[ "$provider" != "$AGENT_PROVIDER" ]] ||
-        fail "the supervisor would describe the work of the implementer of #$issue with $AGENT_PROVIDER, the provider the implementer ran with (the run records). Configure another provider for 'supervisor' in .agents/agents.conf, or pass --agent and --model."
-    done < <(records_role_providers "$issue" implementer 2>/dev/null || true)
-    implementer_provider="$( (agent_lookup "$root" implementer && printf '%s' "$AGENT_CONFIG_PROVIDER") 2>/dev/null || true)"
-    [[ "$implementer_provider" != "$AGENT_PROVIDER" ]] ||
-      fail "the supervisor and the implementer would both use $AGENT_PROVIDER; the supervisor describes the implementer's work with another provider. Configure another provider for 'supervisor' in .agents/agents.conf, or pass --agent and --model."
+    # the model family (lib/agent.sh) the implementer ran with, or is
+    # configured with.
+    while IFS=$'\t' read -r family _ implementer_agents; do
+      [[ "$family" != "$AGENT_FAMILY" ]] ||
+        fail "the supervisor would describe the work of the implementer of #$issue with the model family $AGENT_FAMILY ($AGENT_PROVIDER $AGENT_MODEL), the family the implementer ran with ($implementer_agents, the run records). Configure a model of another family for 'supervisor' in .agents/agents.conf, or pass --agent and --model."
+    done < <(agent_role_families "$issue" implementer 2>/dev/null || true)
+    implementer_family="$( (agent_lookup "$root" implementer && printf '%s' "$AGENT_CONFIG_FAMILY") 2>/dev/null || true)"
+    [[ "$implementer_family" != "$AGENT_FAMILY" ]] ||
+      fail "the supervisor and the implementer would both use the model family $AGENT_FAMILY; the supervisor describes the implementer's work with a model of another family. Configure a model of another family for 'supervisor' in .agents/agents.conf, or pass --agent and --model."
     pr="$(open_pr)" || fail "the pull requests cannot be read."
     [[ -n "$pr" ]] || { say "no open pull request"; exit 0; }
     number="$(jq -r .number <<<"$pr")"

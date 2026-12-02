@@ -10,7 +10,7 @@ A role is a job in the workflow, not a person or an account. Four jobs do most o
 
 - **The planner** asks you about a new project and writes its requirements, its design and its list of features. In the configuration these are `project-grill` and `project-planner`; a second agent, the `planning-reviewer`, reviews the plan before you approve it.
 - **The builder** implements one feature at a time and writes its tests. In the configuration it is the `implementer`.
-- **The reviewer** reads the finished change and reports problems. It cannot edit files, and it must come from another provider than the builder.
+- **The reviewer** reads the finished change and reports problems. It cannot edit files, and it must use a model of another family than the builder.
 - **The fixer** repairs the review findings that were chosen to be fixed now, and nothing else. In the configuration it is the `triage-implementer`; the `triage` role proposes which findings it gets.
 
 You choose which tool and which model does each job. The template's own choice is the <a href="#shipped-configuration">default configuration</a> below; nothing requires it.
@@ -28,7 +28,7 @@ Four words, each for one thing:
 | **Provider** | The company whose models the tool uses | Anthropic for Claude Code, OpenAI for Codex |
 | **Model** | The model the tool runs, by the name the tool knows it by | `opus`, `gpt-6-luna` |
 
-One line of [`.agents/agents.conf`](https://github.com/taspinar/agent-codeyard/blob/main/.agents/agents.conf) names all of them for one role: the role, then the tool, then the model. The provider follows from the tool, and an independent review means another tool, and so another provider, than the one that implemented:
+One line of [`.agents/agents.conf`](https://github.com/taspinar/agent-codeyard/blob/main/.agents/agents.conf) names all of them for one role: the role, then the tool, then the model. The provider follows from the tool, and an independent review means a model of another family than the one that implemented:
 
 ```
 implementer: claude opus
@@ -54,7 +54,7 @@ The supported tools are Claude Code and Codex. Which models you can use depends 
 | `assessor` | Writes the report and the proposal of an assessment of an existing repository, read-only (`assess-repository.sh`) |
 | `supervisor` | Optional: judgement tasks across features for the queue, read-only, comments only (<a href="#agent-roles/supervisor">the supervisor</a>) |
 
-The reviewer must use a different tool than the implementer, at every risk level: that is what makes the review independent. `review-feature.sh` refuses to start a reviewer that resolves to a tool the implementer of the feature ran with, and `doctor.sh` warns when a reviewing role and the role it reviews resolve to the same tool.
+The reviewer must use a model of a different **model family** than the implementer, at every risk level: that is what makes the review independent. The family is the vendor that trained the model, whatever tool runs it: `claude` is Anthropic, `codex` is OpenAI, and an opencode model such as `ollama/qwen3-coder:30b` is Qwen. So an opencode reviewer with an Anthropic model is no second opinion on Claude Code. `review-feature.sh` refuses to start a reviewer of a family the implementer of the feature ran with, `review-planning.sh` a planning reviewer of a family that `project-grill` or `project-planner` ran with, `start-planning.sh` a Draft reviewer of the family of `project-grill` (its `--agent` and `--model` choose the writing roles only, never the Draft reviewer), and `doctor.sh` warns when a reviewing role and the role it reviews resolve to the same family. Two models the workflow does not know count as one family; a line can name the family of its model with a third field, `reviewer: opencode ollama/house-coder:14b family=acme`. The full table is in the development guide, "Model family".
 
 <a id="default-configuration"></a>
 

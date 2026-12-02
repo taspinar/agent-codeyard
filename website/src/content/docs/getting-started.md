@@ -15,7 +15,7 @@ This page is one path, in eight steps, from a GitHub account without the project
 - Git and Bash 4 or newer
 - The [GitHub CLI](https://cli.github.com/), signed in to your account
 - `jq` 1.6 or later
-- Two coding agents of different providers. As shipped, Claude Code implements and Codex reviews; `review-feature.sh` refuses a reviewer of the implementer’s provider.
+- Two coding agents whose models come from different model families (the vendor that trained the model, whatever tool runs it). As shipped, Claude Code implements and Codex reviews; `review-feature.sh` refuses a reviewer of the implementer’s model family.
 
 **What you should know:** how to work in a terminal, and the basics of Git and GitHub: a commit, a branch, a pull request. If those are new, read <a href="#new-to-agentic-coding">New to agentic coding? Start here</a> first.
 
