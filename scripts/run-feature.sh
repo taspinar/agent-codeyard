@@ -17,6 +17,7 @@ source "$script_dir/lib/records.sh"
 source "$script_dir/lib/guardrails.sh"
 source "$script_dir/lib/exceptions.sh"
 source "$script_dir/lib/issue-comments.sh"
+source "$script_dir/lib/agent.sh"
 
 MAX_ROUNDS=5
 # The most review rounds that --rounds may allow. RUN_FEATURE_ROUNDS_CEILING
@@ -216,6 +217,13 @@ fi
 review_data_require_jq
 command -v gh >/dev/null 2>&1 || fail "GitHub CLI 'gh' is not installed."
 repo_root="$(git rev-parse --show-toplevel)"
+
+# The roles that this run starts unattended: the implementer
+# (start-feature.sh) and the triage-implementer (apply-triage.sh). opencode
+# runs no unattended session (lib/agent.sh, Issue 359), so a line of
+# .agents/agents.conf that gives one of them to opencode, at any risk level
+# the feature may reach, stops the run here, before any session.
+agent_require_unattended "$repo_root" implementer triage-implementer
 
 # The trust contract (lib/verification.sh): the trees of the passes that
 # this run made itself, with its own calls of verify.sh. The scripts of the

@@ -421,4 +421,30 @@ if grep -Fqi "budget" "$repo.control/reviewer-1.context"; then fail "the reviewe
 if grep -Fqi "budget" <<<"$(git -C "$repo-2-thing" log -1 --format=%B)"; then fail "the commit message repeats the duration"; fi
 if grep -Fqi "budget" "$repo.control/pr-body"; then fail "the pull request description repeats the duration"; fi
 
+# opencode runs no unattended session (Issue 359): a run whose implementer,
+# or whose triage-implementer at one risk level, resolves to opencode stops
+# before the first session, before a worktree exists, and names the role and
+# the line of .agents/agents.conf. opencode in a read-only role does not stop
+# it.
+scenario opencode-unattended
+repo="$(setup_repo opencode-unattended)"
+printf 'implementer: opencode ollama/qwen3-coder:30b\nreviewer: claude model-r\ntriage: codex model-t\ntriage-implementer: codex model-f\n' \
+  >"$repo/.agents/agents.conf"
+run_feature "$repo" 2 thing
+[[ "$status" -ne 0 ]] || fail "a run with an opencode implementer was not stopped"
+grep -Fq "the role 'implementer' runs unattended in this workflow, and line 1 ('implementer: opencode ollama/qwen3-coder:30b') of .agents/agents.conf gives it to opencode" "$repo.out" ||
+  fail "the stop does not name the role and the line: $(cat "$repo.out")"
+grep -Fq "cannot run unattended: it has no sandbox" "$repo.out" || fail "the stop does not give the reason: $(cat "$repo.out")"
+expect_sessions "$repo" 0 0 0 0
+[[ ! -e "$repo-2-thing" ]] || fail "a run with an opencode implementer created the feature worktree"
+cat "$repo"/.agents/run/records/*.jsonl | jq -e -s 'map(select(.type == "run-end")) | last | .status == 1 and (.reason | contains("line 1"))' >/dev/null ||
+  fail "the run record does not end with the stop and its reason"
+printf 'implementer: codex model-i\nreviewer: claude model-r\ntriage: opencode ollama/qwen3:8b\ntriage-implementer: codex model-f\ntriage-implementer@high: opencode ollama/m\n' \
+  >"$repo/.agents/agents.conf"
+run_feature "$repo" 2 thing
+[[ "$status" -ne 0 ]] || fail "a run with an opencode triage-implementer at the high level was not stopped"
+grep -Fq "the role 'triage-implementer' runs unattended in this workflow, and line 5 ('triage-implementer@high: opencode ollama/m')" "$repo.out" ||
+  fail "the stop does not name the triage-implementer and its level line: $(cat "$repo.out")"
+expect_sessions "$repo" 0 0 0 0
+
 scenarios_done "${BASH_SOURCE[0]}"

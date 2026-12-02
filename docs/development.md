@@ -1590,8 +1590,13 @@ per line:
 | `assessor` | `assess-repository.sh` (read-only) |
 | `supervisor` | `supervise.sh`, which `queue.sh run` calls (read-only; optional, see "The supervisor") |
 
-Supported providers are `codex`, `claude`, and `opencode` (for the
-read-only roles; its model names its backend, `ollama/qwen3-coder:30b`). Set
+Supported providers are `codex`, `claude`, and `opencode` (its model names
+its backend, `ollama/qwen3-coder:30b`). opencode takes the read-only roles,
+and the writing roles step by step: its session edits files in the worktree
+and asks you before a shell command, web access, or any other tool. It has no
+sandbox, so it never runs unattended: `run-feature.sh` stops before its first
+session when the `implementer` or the `triage-implementer`, at any risk level,
+resolves to opencode, and names the line of `agents.conf`. Set
 each model to one your account supports, and use a model of another **model
 family** for a reviewing role than for the role whose work it reviews:
 `review-feature.sh` refuses to start a reviewer that resolves to the

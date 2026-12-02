@@ -769,17 +769,96 @@ MOCK_OUTPUT='I think it passes.' agent_run read-only opencode ollama/m "$workdir
 grep -Fqx "I think it passes." "$tmp/oc.json" || fail "an answer that is not JSON was not handed to the caller"
 if jq -e . "$tmp/oc.json" >/dev/null 2>&1; then fail "an answer that is not JSON became JSON"; fi
 
-# Write and unattended are refused with the existing message, before anything
-# is said or started.
-for profile in write unattended; do
-  : >"$MOCK_AGENT_LOG"
-  status=0
-  (agent_run "$profile" opencode ollama/m "$workdir" "the prompt" "$tmp/final.txt") >"$tmp/oc.out" 2>"$tmp/err.log" || status=$?
-  [[ "$status" -ne 0 ]] || fail "an opencode $profile session was accepted"
-  grep -Fq "agent 'opencode' cannot enforce permission profile '$profile'." "$tmp/err.log" ||
-    fail "the refused opencode $profile session did not say why: $(cat "$tmp/err.log")"
-  [[ ! -s "$MOCK_AGENT_LOG" && ! -s "$tmp/oc.out" ]] || fail "opencode was started or announced for the $profile profile"
+# The step-by-step write session (Issue 359): opencode's interactive
+# interface, started in the work directory with --standalone and the role
+# prompt, and a configuration outside the work directory that holds the model,
+# allows reading and editing files, and asks before shell commands, web
+# access, and any other tool (last matching rule wins). It denies nothing:
+# the owner at the keyboard answers.
+: >"$MOCK_AGENT_LOG"
+rm -f "$MOCK_AGENT_LOG.config"
+agent_run write opencode ollama/qwen3-coder:30b "$workdir" "the write prompt" >"$tmp/oc.out" 2>"$tmp/oc.err" ||
+  fail "an opencode write session failed: $(cat "$tmp/oc.err")"
+grep -Fqx "ARGS=--standalone --prompt the write prompt" "$MOCK_AGENT_LOG" ||
+  fail "the opencode write session was not started as the interactive interface with the prompt: $(grep '^ARGS=' "$MOCK_AGENT_LOG")"
+grep -Fqx "PWD=$workdir" "$MOCK_AGENT_LOG" || fail "the opencode write session did not run in the work directory"
+grep -Fq "An interactive opencode session starts now." "$tmp/oc.out" &&
+  grep -Fq "It asks your" "$tmp/oc.out" || fail "the opencode write session was not announced with what it asks: $(cat "$tmp/oc.out")"
+config_path="$(sed -n 's/^OPENCODE_CONFIG=//p' "$MOCK_AGENT_LOG")"
+[[ -n "$config_path" && "$config_path" != "$workdir"/* ]] || fail "the opencode write configuration is not a file outside the work directory: $config_path"
+[[ ! -e "$config_path" ]] || fail "the configuration of the opencode write session was left behind: $config_path"
+[[ "$(jq -r '.model' "$MOCK_AGENT_LOG.config")" == "ollama/qwen3-coder:30b" ]] ||
+  fail "the opencode write configuration does not name the model: $(cat "$MOCK_AGENT_LOG.config")"
+[[ "$(jq -c '.permissions[0]' "$MOCK_AGENT_LOG.config")" == '{"action":"*","resource":"*","effect":"ask"}' ]] ||
+  fail "the opencode write configuration does not ask for every tool first: $(cat "$MOCK_AGENT_LOG.config")"
+for action in edit read glob grep; do
+  [[ "$(opencode_effect "$action")" == "allow" ]] || fail "the opencode write configuration does not allow $action"
 done
+for action in shell bash webfetch websearch execute subagent task mcp external_directory; do
+  [[ "$(opencode_effect "$action")" == "ask" ]] || fail "the opencode write configuration does not ask before $action"
+done
+[[ "$(jq '[.permissions[] | select(.effect == "allow")] | length' "$MOCK_AGENT_LOG.config")" -eq 4 ]] ||
+  fail "the opencode write configuration allows more than read, glob, grep, and edit"
+[[ "$(jq '[.permissions[] | select(.effect == "deny")] | length' "$MOCK_AGENT_LOG.config")" -eq 0 ]] ||
+  fail "the opencode write configuration denies a tool, where the owner answers"
+# The session's own status, and its edits in the work directory, as for the
+# other agents.
+status=0
+MOCK_WRITE_ACTION="printf 'edited\\n' >opencode-edit.txt" MOCK_WRITE_EXIT=7 \
+  agent_run write opencode ollama/m "$workdir" "the prompt" >/dev/null 2>"$tmp/oc.err" || status=$?
+[[ "$status" -eq 7 ]] || fail "the status of a failed opencode write session was not returned ($status)"
+grep -Fq "The opencode session ended with status 7" "$tmp/oc.err" || fail "a failed opencode write session was not reported: $(cat "$tmp/oc.err")"
+grep -Fqx "edited" "$workdir/opencode-edit.txt" || fail "the opencode write session did not edit in the work directory"
+rm -f "$workdir/opencode-edit.txt"
+# A work directory with its own opencode configuration is refused, as for a
+# read-only session: it could allow what the session's asks for.
+mkdir "$workdir/.opencode"
+: >"$MOCK_AGENT_LOG"
+status=0
+agent_run write opencode ollama/m "$workdir" "the prompt" >/dev/null 2>"$tmp/oc.err" || status=$?
+[[ "$status" -ne 0 ]] || fail "an opencode write session was started in a work directory with its own opencode configuration"
+grep -Fq "has its own opencode configuration (.opencode); a write opencode session is not started there" "$tmp/oc.err" ||
+  fail "the refused opencode write session did not say why: $(cat "$tmp/oc.err")"
+[[ ! -s "$MOCK_AGENT_LOG" ]] || fail "opencode was started in a work directory with its own configuration"
+rmdir "$workdir/.opencode"
+
+# Unattended is refused with its reason and the alternatives, before
+# anything is said or started.
+: >"$MOCK_AGENT_LOG"
+status=0
+(agent_run unattended opencode ollama/m "$workdir" "the prompt" "$tmp/final.txt") >"$tmp/oc.out" 2>"$tmp/err.log" || status=$?
+[[ "$status" -ne 0 ]] || fail "an opencode unattended session was accepted"
+grep -Fq "agent 'opencode' cannot run unattended: it has no sandbox" "$tmp/err.log" &&
+  grep -Fq "Use claude or codex for the roles that run unattended (.agents/agents.conf), or run the whole workflow inside a container." "$tmp/err.log" ||
+  fail "the refused opencode unattended session did not give the reason and the alternatives: $(cat "$tmp/err.log")"
+[[ ! -s "$MOCK_AGENT_LOG" && ! -s "$tmp/oc.out" ]] || fail "opencode was started or announced for the unattended profile"
+
+# agent_require_unattended: a role that runs unattended and resolves to
+# opencode at some risk level stops with the role and the line; a level line
+# of another agent covers that level, and the other roles do not count.
+expect_unattended_refused() {
+  local what="$1"
+  local expected="$2"
+
+  if (agent_require_unattended "$tmp" implementer triage-implementer) 2>"$tmp/err.log"; then
+    fail "$what was accepted for an unattended run"
+  fi
+  grep -Fq "$expected" "$tmp/err.log" && grep -Fq "cannot run unattended: it has no sandbox" "$tmp/err.log" ||
+    fail "$what was not refused with the role and the line: $(cat "$tmp/err.log")"
+}
+write_config "implementer: claude model-a" "reviewer: opencode ollama/qwen3:8b" "triage: opencode ollama/qwen3:8b"
+(agent_require_unattended "$tmp" implementer triage-implementer) 2>"$tmp/err.log" ||
+  fail "read-only opencode roles stopped an unattended run: $(cat "$tmp/err.log")"
+write_config "# roles" "implementer: opencode ollama/qwen3-coder:30b"
+expect_unattended_refused "an opencode implementer" \
+  "the role 'implementer' runs unattended in this workflow, and line 2 ('implementer: opencode ollama/qwen3-coder:30b') of $tmp/agents.conf gives it to opencode."
+write_config "implementer: claude model-a" "triage-implementer@high: opencode ollama/m"
+expect_unattended_refused "an opencode triage-implementer at one level" \
+  "the role 'triage-implementer' runs unattended in this workflow, and line 2 ('triage-implementer@high: opencode ollama/m') of"
+write_config "implementer: opencode ollama/m" "implementer@low: claude model-a" "implementer@medium: claude model-a" "implementer@high: codex model-c"
+(agent_require_unattended "$tmp" implementer triage-implementer) 2>"$tmp/err.log" ||
+  fail "an opencode plain line that every level line replaces stopped an unattended run: $(cat "$tmp/err.log")"
+rm "$tmp/agents.conf"
 
 # A failed session, whatever opencode's exit status: an unknown model (status
 # 1, its error output shown without colours), a permission it rejected, a
