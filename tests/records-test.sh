@@ -213,23 +213,47 @@ status=0
 lines "$repo" | jq -e -s 'any(.type == "intervention" and .what == "saw: fail two words")' >/dev/null ||
   fail "the script did not get its arguments as given"
 [[ "$(lines "$repo" | jq -r 'select(.type == "run-end") | .status')" == "7" ]] || fail "the end does not carry the status of the script"
+# The test signals only the run it started, never a pattern that the same
+# test in another checkout on the machine also matches (Issue 557). The run
+# gets a process group of its own (job control is on while it starts, so the
+# group's id is its PID), and the test signals that group: a child the run
+# forks at the moment of the signal is in it too, which a list of the
+# children taken before the signal would miss.
+start_run() {
+  set -m
+  (cd "$repo" && unset RECORDS_RUN_ID && exec ./scripts/sample.sh sleep) &
+  runner=$!
+  set +m
+}
+stop_run() {
+  kill -"$1" -- "-$2" 2>/dev/null || true
+}
+# No process of the run outlives its stop.
+run_gone() {
+  local _
+
+  for _ in $(seq 1 50); do
+    pgrep -g "$1" >/dev/null 2>&1 || return 0
+    sleep 0.1
+  done
+  return 1
+}
 rm -rf "$repo/.agents/run/records"
-(cd "$repo" && unset RECORDS_RUN_ID && exec ./scripts/sample.sh sleep) &
-runner=$!
+start_run
 for _ in $(seq 1 50); do grep -q '"intervention"' <<<"$(lines "$repo")" && break; sleep 0.1; done
 # A background job ignores SIGINT, so the test interrupts with SIGTERM, which
 # the run treats the same.
-pkill -TERM -f "scripts/sample.sh sleep" 2>/dev/null || true
+stop_run TERM "$runner"
 wait "$runner" 2>/dev/null || true
+run_gone "$runner" || fail "a process of the interrupted run outlived its stop"
 [[ "$(lines "$repo" | jq -r 'select(.type == "run-end") | "\(.status) \(.step) \(.reason)"')" == "130 sample.sh interrupted" ]] ||
   fail "an interrupted run does not end with 130, its command, and the reason"
 rm -rf "$repo/.agents/run/records"
-(cd "$repo" && unset RECORDS_RUN_ID && exec ./scripts/sample.sh sleep) &
-runner=$!
+start_run
 for _ in $(seq 1 50); do grep -q '"intervention"' <<<"$(lines "$repo")" && break; sleep 0.1; done
-kill -KILL "$runner" 2>/dev/null || true
-pkill -KILL -f "scripts/sample.sh sleep" 2>/dev/null || true
+stop_run KILL "$runner"
 wait "$runner" 2>/dev/null || true
+run_gone "$runner" || fail "a process of the killed run outlived its stop"
 if lines "$repo" | jq -e -s 'any(.type == "run-end")' >/dev/null 2>&1; then fail "a killed run has an end"; fi
 lines "$repo" | jq -e -s 'any(.type == "run-start")' >/dev/null || fail "a killed run lost its start"
 
